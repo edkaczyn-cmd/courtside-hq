@@ -140,7 +140,7 @@ const SUPPORTED=['QB','RB','WR','TE','K','FLEX','SFLEX'];
 const PRESETS={half:{rec:.5,lbl:'Half PPR'},ppr:{rec:1,lbl:'PPR'},std:{rec:0,lbl:'Standard'}};
 const DEFAULT_LEAGUE={name:'My League',size:12,slots:'QB,RB,RB,WR,WR,TE,FLEX',bench:6,rounds:15,type:'redraft',window:'balanced',faab:1000,lastWeek:17,playoffs:'15,16,17',scoring:{rec:.5,ptd:4,pyd:25,int:-2,ryd:10,td:6,fl:-2,two:2,tep:0,fgx:-1},my:0,teams:[],ovr:{}};
 let L=JSON.parse(JSON.stringify(DEFAULT_LEAGUE));
-let DATA=null,P=[],BYID={},BYKEY={},BYABBR={},OWN={},REPL={};
+let DATA=null,P=[],BYID={},BYKEY={},BYABBR={},BYSL={},OWN={},REPL={};
 const V={pos:'ALL',q:'',avail:'all',sort:'ovr',limit:150};
 const T={give:[],get:[],partner:-1};
 const LG={rec0:0,pass:{ypa:6.9,td:.045,int:.022},rush:{QB:[5.2,.045],RB:[4.3,.03],WR:[6.5,.03],TE:[4,.05],K:[0,0]},rec:{QB:[0,0,0],RB:[.78,5.9,.03],WR:[.64,8.2,.045],TE:[.72,7.2,.05],K:[0,0,0]}};
@@ -178,13 +178,13 @@ function availability(p,w){
 function build(){
   const F=DATA.fields, BF=DATA.bfields;
   P=DATA.players.map((r,i)=>{
-    const p={i,id:r.id,n:r.n,pos:r.pos,t:r.t,st:r.st,sd:r.sd,inj:r.inj||null,exp:r.exp,age:r.age,key:norm(r.n)};
+    const p={i,id:r.id,n:r.n,pos:r.pos,t:r.t,st:r.st,sd:r.sd,inj:r.inj||null,exp:r.exp,age:r.age,key:norm(r.n),sl:r.sl||null};
     p.games=(r.g||[]).map(rowObj);
     p.base=r.b?Object.fromEntries(BF.map((f,j)=>[f==='g'?'g':K[j-1],r.b[j]])):null;
     return p;
   });
-  BYID={};BYKEY={};BYABBR={};const cnt={};
-  P.forEach(p=>{BYID[p.id]=p;BYKEY[p.key]=p;const pa=p.key.split(' ');p.abbr=pa[0][0]+' '+pa.slice(1).join(' ');cnt[p.abbr]=(cnt[p.abbr]||0)+1});
+  BYID={};BYKEY={};BYABBR={};BYSL={};const cnt={};
+  P.forEach(p=>{BYID[p.id]=p;BYKEY[p.key]=p;if(p.sl)BYSL[p.sl]=p;const pa=p.key.split(' ');p.abbr=pa[0][0]+' '+pa.slice(1).join(' ');cnt[p.abbr]=(cnt[p.abbr]||0)+1});
   P.forEach(p=>{if(cnt[p.abbr]===1)BYABBR[p.abbr]=p});
 }
 function oppOf(t,w){const o=(DATA.sched[t]||{}).opp||{};return o[w]||null}
@@ -405,6 +405,122 @@ function renderMoves(){
   const sc=$('#ms-scope'); if(sc){sc.value=MS.scope;sc.onchange=e=>{MS.scope=e.target.value;renderMoves()}}
 }
 
+/* ---------- ROSTER SYNC (Sleeper) ----------
+   Sleeper's league API is public and read-only: no sign-in and no key. A saved league that is linked to a Sleeper league
+   pulls its rosters, team names and "my team" every time the page opens (and on demand), so nothing has to be pasted.
+   Yahoo and ESPN need a sign-in, which a page like this cannot do on its own, so those leagues still use paste. */
+const SLP='https://api.sleeper.app/v1', SYNC_EVERY=10*60*1000;
+const SY={busy:false,msg:'',err:false,leagues:null,user:null,pick:null,copy:null,uname:(()=>{try{return localStorage.getItem('chq_slp_user')||''}catch(e){return ''}})()};
+async function slp(path,ms){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms||15000);try{const r=await fetch(SLP+path,{signal:c.signal,cache:'no-store'});if(!r.ok)throw new Error('Sleeper answered with error '+r.status);return await r.json()}finally{clearTimeout(t)}}
+const netMsg=e=>e&&e.name==='AbortError'?'Sleeper took too long to answer. Try again.':e instanceof TypeError?'Could not reach Sleeper. Check your connection and try again.':(e&&e.message)||'Something went wrong';
+function ago(ts){if(!ts)return 'not yet';const m=Math.round((Date.now()-ts)/60000),d=new Date(ts);if(m<1)return 'just now';if(m<60)return m+' min ago';return d.toDateString()===new Date().toDateString()?'at '+d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):d.toLocaleDateString('en-US',{month:'short',day:'numeric'})+', '+d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}
+const linkedTo=lid=>!!(L.sync&&L.sync.lid===lid)||Object.entries(LEAGUES.list).some(([id,o])=>id!==LEAGUES.active&&o&&o.sync&&o.sync.lid===lid);
+const isPid=s=>/^\d+$/.test(String(s));   // team defenses arrive as letters ("KC"); they are not projected here
+/* The nightly data carries each player's Sleeper id. For the few it misses (late signings), match by name using Sleeper's
+   own player list. That list is large, so it is fetched at most once a day and only the handful of fixes are kept. */
+async function slpFix(unknown){
+  const missing=P.filter(p=>!p.sl); if(!missing.length||!unknown.length) return;
+  const today=new Date().toISOString().slice(0,10); let fx=null; try{fx=JSON.parse(localStorage.getItem('chq_nfl_slfix')||'null')}catch(e){}
+  if(!fx||fx.day!==today||fx.season!==DATA.season){
+    try{const all=await slp('/players/nfl',60000), want={}, map={}; missing.forEach(p=>want[p.key+'|'+p.pos]=p.id);
+      Object.entries(all||{}).forEach(([sid,x])=>{if(!x)return;const id=want[norm(x.full_name||((x.first_name||'')+' '+(x.last_name||'')))+'|'+(x.position||'')];if(id)map[sid]=id});
+      fx={day:today,season:DATA.season,map}; try{localStorage.setItem('chq_nfl_slfix',JSON.stringify(fx))}catch(e){}
+    }catch(e){return}
+  }
+  Object.entries(fx.map||{}).forEach(([sid,id])=>{if(BYID[id]&&!BYSL[sid])BYSL[sid]=BYID[id]});
+}
+// Team count, lineup slots, scoring and league type as Sleeper has them, written onto a league object
+function applySleeperSettings(o,g){
+  const rp=g.roster_positions||[], M={QB:'QB',RB:'RB',WR:'WR',TE:'TE',K:'K',DEF:'DEF',FLEX:'FLEX',WRRB_FLEX:'FLEX',REC_FLEX:'FLEX',SUPER_FLEX:'SFLEX'};
+  const slots=rp.map(x=>M[x]).filter(Boolean); if(slots.length) o.slots=slots.join(',');
+  const bn=rp.filter(x=>x==='BN').length; if(bn) o.bench=bn;
+  if(+g.total_rosters>=2) o.size=Math.min(20,+g.total_rosters);
+  const sc=g.scoring_settings||{}, S=o.scoring=Object.assign({},DEFAULT_LEAGUE.scoring,o.scoring||{}), ok=v=>typeof v==='number'&&isFinite(v);
+  if(ok(sc.rec))S.rec=sc.rec; if(ok(sc.pass_td))S.ptd=sc.pass_td; if(ok(sc.pass_yd)&&sc.pass_yd>0)S.pyd=Math.round(1/sc.pass_yd); if(ok(sc.pass_int))S.int=sc.pass_int;
+  if(ok(sc.rush_yd)&&sc.rush_yd>0)S.ryd=Math.round(1/sc.rush_yd); if(ok(sc.rush_td))S.td=sc.rush_td; if(ok(sc.fum_lost))S.fl=sc.fum_lost; if(ok(sc.pass_2pt))S.two=sc.pass_2pt; if(ok(sc.bonus_rec_te))S.tep=sc.bonus_rec_te; if(ok(sc.fgmiss))S.fgx=sc.fgmiss;
+  const st=g.settings||{};
+  if(o.type!=='guillotine') o.type=st.type===2?'dynasty':st.type===1?'keeper':'redraft';     // Sleeper has no flag for guillotine: set that by hand once
+  if(ok(st.waiver_budget)&&st.waiver_budget>0) o.faab=st.waiver_budget;
+  if(ok(st.playoff_week_start)&&st.playoff_week_start>1){const a=st.playoff_week_start,n=(+st.playoff_teams||6)<=4?2:3,w=[];for(let k=a;k<a+n&&k<=18;k++)w.push(k);if(w.length){o.playoffs=w.join(',');o.lastWeek=w[w.length-1]}}
+}
+async function syncSleeper(opts){
+  opts=opts||{}; const sy=L.sync; if(!sy||sy.src!=='sleeper'||SY.busy) return false;
+  const active=LEAGUES.active, before=JSON.stringify([L.teams,L.my,L.size]); let ok=false;
+  SY.busy=true; SY.err=false; SY.msg=''; renderLgBar();
+  try{
+    const [rosters,users,g]=await Promise.all([slp('/league/'+sy.lid+'/rosters'),slp('/league/'+sy.lid+'/users').catch(()=>[]),opts.settings?slp('/league/'+sy.lid):null]);
+    if(!Array.isArray(rosters)||!rosters.length) throw new Error('Sleeper returned no rosters for this league');
+    await slpFix(rosters.flatMap(r=>r.players||[]).filter(x=>isPid(x)&&!BYSL[x]));
+    if(LEAGUES.active!==active||L.sync!==sy) return false;                    // the league was switched or unlinked while Sleeper was answering
+    if(g&&g.league_id){applySleeperSettings(L,g); sy.lname=g.name||sy.lname}
+    const U={}; (Array.isArray(users)?users:[]).forEach(u=>{if(u)U[u.user_id]=u});
+    const prev={}; (L.teams||[]).forEach(t=>{if(t.oid)prev[t.oid]=t});
+    let miss=0, mine=-1;
+    const teams=rosters.slice().sort((a,b)=>a.roster_id-b.roster_id).slice(0,20).map((r,i)=>{
+      const u=U[r.owner_id]||{}, pl=r.players||[], ids=[];
+      pl.forEach(x=>{const p=BYSL[x]; if(p){if(!ids.includes(p.id))ids.push(p.id)} else if(isPid(x)) miss++});
+      if(mine<0&&sy.uid&&(r.owner_id===sy.uid||(r.co_owners||[]).includes(sy.uid))) mine=i;
+      const oid='r'+r.roster_id, was=prev[oid];
+      return {name:String((u.metadata||{}).team_name||u.display_name||(was&&was.name)||('Team '+r.roster_id)).trim().slice(0,60),oid,ids,out:(isGuil()&&!pl.length)||!!(was&&was.out)};
+    });
+    L.teams=teams; L.size=teams.length; if(mine>=0) L.my=mine; else if(L.my>=teams.length) L.my=0;
+    sy.at=Date.now(); sy.miss=miss; ok=true;
+  }catch(e){SY.err=true; SY.msg='Sleeper sync did not go through: '+netMsg(e)}
+  finally{
+    SY.busy=false;
+    if(LEAGUES.active===active){ if(ok){compute();persist()} renderLgBar(); if(TAB==='league'||(ok&&before!==JSON.stringify([L.teams,L.my,L.size]))) RENDER[TAB](); }
+  }
+  return ok;
+}
+function autoSync(force){if(L.sync&&L.sync.src==='sleeper'&&(force||Date.now()-(L.sync.at||0)>SYNC_EVERY)) return syncSleeper(); return Promise.resolve(false)}
+async function slpFind(name){
+  name=String(name||'').trim().replace(/^@/,''); SY.uname=name; SY.leagues=null;
+  if(!name){SY.err=true;SY.msg='Type your Sleeper username first.';return renderAll()}
+  SY.err=false; SY.msg='Looking up '+name+'…'; renderAll();
+  try{
+    const u=await slp('/user/'+encodeURIComponent(name)); if(!u||!u.user_id) throw new Error('No Sleeper account found with the username “'+name+'”.');
+    const ls=await slp('/user/'+u.user_id+'/leagues/nfl/'+DATA.season); if(!Array.isArray(ls)||!ls.length) throw new Error('No '+DATA.season+' NFL leagues found for '+name+'.');
+    SY.user={id:u.user_id,name:u.display_name||u.username||name}; SY.leagues=ls; try{localStorage.setItem('chq_slp_user',name)}catch(e){}
+    const k=norm(L.name), free=ls.filter(g=>!linkedTo(g.league_id));
+    const best=free.find(g=>norm(g.name)===k)||free.find(g=>k&&(norm(g.name).includes(k)||k.includes(norm(g.name))))||free.find(g=>+g.total_rosters===+L.size)||free[0]||ls[0];
+    SY.pick=best.league_id; SY.copy=!leagueLoaded(); SY.msg=`Found ${ls.length} league${ls.length>1?'s':''}. Pick the one that is “${L.name}”.`;
+  }catch(e){SY.err=true;SY.msg=netMsg(e)}
+  renderAll();
+}
+async function slpLink(lid,copy){
+  const g=(SY.leagues||[]).find(x=>x.league_id===lid); if(!g||!SY.user) return;
+  L.sync={src:'sleeper',lid:g.league_id,lname:g.name,uid:SY.user.id,user:SY.user.name,at:0};
+  if(copy) applySleeperSettings(L,g);
+  SY.msg=''; SY.err=false; persist(); await syncSleeper();
+}
+function slpAddOthers(){
+  persist(); let first=null,n=0;
+  (SY.leagues||[]).forEach(g=>{if(linkedTo(g.league_id))return; const o=JSON.parse(JSON.stringify(DEFAULT_LEAGUE)); o.name=g.name; o.sync={src:'sleeper',lid:g.league_id,lname:g.name,uid:SY.user.id,user:SY.user.name,at:0}; applySleeperSettings(o,g); const id=newId(); LEAGUES.list[id]=o; first=first||id; n++});
+  if(!first) return; try{localStorage.setItem('chq_nfl_leagues',JSON.stringify(LEAGUES))}catch(e){}
+  SY.msg=''; switchLeague(first); show('league');
+}
+function syncBox(){
+  const sy=L.sync;
+  if(sy&&sy.src==='sleeper') return `<div class="note" style="background:#eef8f0;border-color:#cfe8d5;color:#1d4d2b"><b>Synced with Sleeper:</b> ${esc(sy.lname||'league')}${sy.user?` (as ${esc(sy.user)})`:''}. Rosters, team names and your team are pulled from Sleeper every time you open this page, so there is nothing to paste. Last synced ${esc(ago(sy.at))}${sy.miss?` · ${sy.miss} rostered player${sy.miss>1?'s':''} outside this tool's player pool left out`:''}. Changes made to the teams below are replaced at the next sync.
+     <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn sm" id="sy-now" ${SY.busy?'disabled':''}>${SY.busy?'Syncing…':'Sync now'}</button><button class="btn sm" id="sy-set" title="Replaces the team count, lineup slots and scoring above with what Sleeper has">Copy league settings from Sleeper</button><button class="btn sm" id="sy-off">Unlink</button><span class="meta" id="sy-msg" style="${SY.err?'color:var(--bad)':''}">${esc(SY.msg)}</span></div></div>`;
+  const ls=SY.leagues, others=(ls||[]).filter(g=>!linkedTo(g.league_id)&&g.league_id!==SY.pick);
+  return `<div class="note"><b>Sync this league's rosters from Sleeper.</b> No sign-in is needed: Sleeper's league data is public and read-only. Enter your Sleeper username once and the league keeps itself current.
+     <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input type="text" id="sy-user" placeholder="Sleeper username" value="${esc(SY.uname||'')}" style="width:180px"><button class="btn sm" id="sy-find">Find my leagues</button>
+     ${ls&&ls.length?`<select id="sy-pick">${ls.map(g=>`<option value="${esc(g.league_id)}" ${g.league_id===SY.pick?'selected':''}>${esc(g.name)} · ${+g.total_rosters||'?'} teams${linkedTo(g.league_id)?' (already linked)':''}</option>`).join('')}</select><label style="flex-direction:row;align-items:center;gap:5px;font-size:12px" title="Leave this off to keep the scoring and lineup you already set up here"><input type="checkbox" id="sy-copy" ${SY.copy?'checked':''}> also copy its scoring and lineup</label><button class="btn sm" id="sy-link"><b>Link to this league</b></button>${others.length?`<button class="btn sm" id="sy-all" title="Creates a saved league for each one, already linked">Add the other ${others.length} as new league${others.length>1?'s':''}</button>`:''}`:''}
+     <span class="meta" id="sy-msg" style="${SY.err?'color:var(--bad)':''}">${esc(SY.msg)}</span></div></div>`;
+}
+function wireSync(){
+  const on=(id,ev,fn)=>{const e=$('#'+id); if(e) e[ev]=fn};
+  on('sy-now','onclick',()=>{autoSync(true)});
+  on('sy-set','onclick',async()=>{if(await syncSleeper({settings:true})){SY.msg='League settings copied from Sleeper.';renderLgBar();renderAll()}});
+  on('sy-off','onclick',()=>{delete L.sync;SY.msg='';SY.err=false;persist();renderLgBar();renderAll()});
+  on('sy-find','onclick',()=>slpFind($('#sy-user').value));
+  on('sy-user','onkeydown',e=>{if(e.key==='Enter')slpFind(e.target.value)});
+  on('sy-pick','onchange',e=>{SY.pick=e.target.value;renderAll()});
+  on('sy-copy','onchange',e=>{SY.copy=e.target.checked});
+  on('sy-link','onclick',()=>slpLink(SY.pick,!!SY.copy));
+  on('sy-all','onclick',slpAddOthers);
+}
 /* ---------- LEAGUE SETUP ---------- */
 function matchText(text){const t=' '+norm(text)+' ',f=new Set();P.forEach(p=>{if(t.includes(' '+p.key+' '))f.add(p.id)});Object.entries(BYABBR).forEach(([ab,p])=>{if(t.includes(' '+ab+' '))f.add(p.id)});return [...f]}
 function ensureTeams(){const n=Math.min(20,Math.max(2,+L.size||12));while(L.teams.length<n)L.teams.push({name:L.teams.length===0?'My Team':'Team '+(L.teams.length+1),ids:[]});if(L.teams.length>n)L.teams.length=n;if(L.my>=n)L.my=0}
@@ -435,7 +551,8 @@ function renderLeague(){
     <label style="flex-direction:row;align-items:center;gap:5px;margin-left:10px;color:var(--ink);font-size:13px"><input type="checkbox" id="l-k" ${parseSlots().K?'checked':''}> Kicker slot</label>
     <label style="flex-direction:row;align-items:center;gap:5px;color:var(--ink);font-size:13px"><input type="checkbox" id="l-sf" ${parseSlots().SFLEX?'checked':''}> Superflex</label></div>
    ${parseSlots().DEF?'<div class="note warnnote">Team defense (DEF) slots are counted as filled but not projected yet, so lineup totals leave them out.</div>':''}
-   <div class="note">Rosters come in by paste: open a team's roster page on Yahoo, ESPN or Sleeper, select all, copy, and paste it into that team's box. The tool picks out every player it recognizes. Kickers and defenses are ignored.</div></div>
+   ${syncBox()}
+   <div class="note">${L.sync?'For a league that is not on Sleeper, rosters':'Rosters'} come in by paste: open a team's roster page on Yahoo, ESPN or Sleeper, select all, copy, and paste it into that team's box. The tool picks out every player it recognizes. Kickers and defenses are ignored.</div></div>
   <div class="grid3">${L.teams.map((t,i)=>`<div class="card" style="${i===L.my?'border-color:#f3a77c':''}${t.out?';opacity:.55':''}">
      <div class="sec-h"><input type="text" data-tn="${i}" value="${esc(t.name)}" style="font-weight:600;width:60%"><label style="flex-direction:row;align-items:center;gap:5px;font-size:12px"><input type="radio" name="myteam" data-my="${i}" ${i===L.my?'checked':''}> My team</label>${isGuil()?`<label style="flex-direction:row;align-items:center;gap:5px;font-size:12px"><input type="checkbox" data-out="${i}" ${t.out?'checked':''}> Chopped</label>`:''}</div>
      <textarea data-ta="${i}" placeholder="Paste this team's roster page here"></textarea>
@@ -443,6 +560,7 @@ function renderLeague(){
      <div class="chips">${(t.ids||[]).filter(id=>BYID[id]).map(id=>`<span class="chip x" data-rmp="${i}|${id}" title="Remove">${esc(BYID[id].n)}</span>`).join('')}</div>
      <div class="picker" style="margin-top:6px" data-addp="${i}"><input type="search" placeholder="+ add a player by name" style="width:100%;font-size:12px"><div class="dd hide"></div></div></div>`).join('')}</div>`;
   const ch=()=>{compute();save()};
+  wireSync();
   $('#l-rec').value=String(S.rec);$('#l-ptd').value=String(S.ptd);$('#l-pyd').value=String(S.pyd);$('#l-int').value=String(S.int);$('#l-tep').value=String(S.tep);
   [['l-rec','rec'],['l-ptd','ptd'],['l-pyd','pyd'],['l-int','int'],['l-tep','tep']].forEach(([id,k])=>$('#'+id).onchange=e=>{S[k]=+e.target.value;ch()});
   $('#l-type').value=L.type||'redraft'; $('#l-type').onchange=e=>{L.type=e.target.value;ch();renderLgBar();$('#nav-guil').classList.toggle('hide',!isGuil());renderLeague()}; const fb=$('#l-faab'); if(fb) fb.onchange=e=>{L.faab=Math.max(0,+e.target.value||0);save()}; $('#l-rounds').onchange=e=>{L.rounds=Math.min(30,Math.max(6,+e.target.value||15));save()};
@@ -600,9 +718,9 @@ function renderGuil(){
 }
 
 /* ---------- persistence ---------- */
-function serial(){return {...L,teams:L.teams.map(t=>({name:t.name,out:!!t.out,ids:t.ids||[],names:(t.ids||[]).map(id=>BYID[id]?BYID[id].n:'')}))}}
+function serial(){return {...L,teams:L.teams.map(t=>({name:t.name,out:!!t.out,oid:t.oid,ids:t.ids||[],names:(t.ids||[]).map(id=>BYID[id]?BYID[id].n:'')}))}}
 function hydrate(o){ if(!o) return; const d=JSON.parse(JSON.stringify(DEFAULT_LEAGUE)); L=Object.assign(d,o); L.scoring=Object.assign(d.scoring,o.scoring||{}); L.ovr=o.ovr||{};
-  L.teams=(o.teams||[]).map(t=>({name:t.name,out:!!t.out,ids:(t.ids||[]).map((id,j)=>BYID[id]?id:((BYKEY[norm((t.names||[])[j]||'')]||{}).id)).filter(Boolean)})); }
+  L.teams=(o.teams||[]).map(t=>({name:t.name,out:!!t.out,oid:t.oid,ids:(t.ids||[]).map((id,j)=>BYID[id]?id:((BYKEY[norm((t.names||[])[j]||'')]||{}).id)).filter(Boolean)})); }
 let LEAGUES={active:null,list:{}};
 const newId=()=>'lg'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 function persist(){LEAGUES.list[LEAGUES.active]=serial();try{localStorage.setItem('chq_nfl_leagues',JSON.stringify(LEAGUES))}catch(e){}}
@@ -614,9 +732,9 @@ function loadLeagues(){
   hydrate(LEAGUES.list[LEAGUES.active]);
 }
 function resetWork(){T.give=[];T.get=[];T.partner=-1;D=null;delArm=false;}
-function switchLeague(id){if(!LEAGUES.list[id])return;persist();LEAGUES.active=id;hydrate(LEAGUES.list[id]);resetWork();persist();compute();renderLgBar();show(TAB);}
+function switchLeague(id){if(!LEAGUES.list[id])return;persist();LEAGUES.active=id;hydrate(LEAGUES.list[id]);resetWork();persist();compute();renderLgBar();show(TAB);autoSync();}
 function addLeague(copy){persist();const id=newId();let o;
-  if(copy){o=JSON.parse(JSON.stringify(serial()));o.name=L.name+' (copy)';o.teams=[];o.ovr={};}
+  if(copy){o=JSON.parse(JSON.stringify(serial()));o.name=L.name+' (copy)';o.teams=[];o.ovr={};delete o.sync;}
   else{o=JSON.parse(JSON.stringify(DEFAULT_LEAGUE));o.name='League '+(Object.keys(LEAGUES.list).length+1);}
   LEAGUES.list[id]=o;switchLeague(id);show('league');}
 let delArm=false;
@@ -625,8 +743,8 @@ function slotSummary(slots){const c={};String(slots).toUpperCase().split(/[ ,]+/
   out.push((c.SFLEX||c.SUPERFLEX||c.OP||c.SF)?'Superflex':(c.QB||0)>=2?'2QB':'1QB'); if((c.WR||0)>=3)out.push('3WR'); if(c.K||c.PK)out.push('K'); if(c.DEF||c['D/ST']||c.DST)out.push('DEF'); return out.join(' · ');}
 function leagueSummary(o){const r=(o.scoring||{}).rec;return `${o.size} teams · ${r===1?'PPR':r===0?'Standard':'Half PPR'} · ${slotSummary(o.slots)}${o.type&&o.type!=='redraft'?' · '+(LT[o.type]||{}).lbl:''}${HZN[o.type]?' ('+(WIN[o.window]||WIN.balanced).lbl.toLowerCase()+')':''}${o.type==='guillotine'?' · '+(o.teams||[]).filter(t=>!t.out).length+' alive':''}`;}
 function renderLgBar(){const ids=Object.keys(LEAGUES.list), cur=serial();
-  $('#lgbar').innerHTML=`<label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mute)">League<select id="lg-sel">${ids.map(id=>`<option value="${id}" ${id===LEAGUES.active?'selected':''}>${esc(id===LEAGUES.active?cur.name:LEAGUES.list[id].name)}</option>`).join('')}</select></label><span class="lgsum">${esc(leagueSummary(cur))}${(cur.teams||[]).some(t=>(t.ids||[]).length)?' · rosters loaded':''}</span><span style="flex:1"></span><button class="btn sm" id="lg-new">+ New league</button><button class="btn sm" id="lg-dup" title="Copy these settings into a new league">Duplicate settings</button><button class="btn sm" id="lg-set">Edit settings</button>`;
-  $('#lg-sel').onchange=e=>switchLeague(e.target.value); $('#lg-new').onclick=()=>addLeague(false); $('#lg-dup').onclick=()=>addLeague(true); $('#lg-set').onclick=()=>show('league');}
+  $('#lgbar').innerHTML=`<label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mute)">League<select id="lg-sel">${ids.map(id=>`<option value="${id}" ${id===LEAGUES.active?'selected':''}>${esc(id===LEAGUES.active?cur.name:LEAGUES.list[id].name)}</option>`).join('')}</select></label><span class="lgsum">${esc(leagueSummary(cur))}${(cur.teams||[]).some(t=>(t.ids||[]).length)?' · rosters loaded':''}${cur.sync?' · '+(SY.busy?'syncing with Sleeper…':SY.err?'<b style="color:var(--bad)">Sleeper sync failed</b> (rosters from '+esc(ago(cur.sync.at))+')':'synced with Sleeper '+esc(ago(cur.sync.at))):''}</span><span style="flex:1"></span>${cur.sync?'<button class="btn sm" id="lg-sync" title="Pull the latest rosters from Sleeper">↻ Sync now</button>':''}<button class="btn sm" id="lg-new">+ New league</button><button class="btn sm" id="lg-dup" title="Copy these settings into a new league">Duplicate settings</button><button class="btn sm" id="lg-set">Edit settings</button>`;
+  $('#lg-sel').onchange=e=>switchLeague(e.target.value); $('#lg-new').onclick=()=>addLeague(false); $('#lg-dup').onclick=()=>addLeague(true); $('#lg-set').onclick=()=>show('league'); const sb=$('#lg-sync'); if(sb) sb.onclick=()=>autoSync(true);}
 
 /* ---------- player card ---------- */
 function openPlayer(i){
@@ -672,6 +790,7 @@ async function init(){
   const up=new Date(DATA.updated); $('#stamp').textContent=`Through Week ${DATA.curWeek-1} · updated ${up.toLocaleDateString('en-US',{month:'short',day:'numeric'})}, ${up.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})} · refreshes nightly`;
   $('#foot').innerHTML=`<div>Data: ${(DATA.sources||[]).map(esc).join(' · ')}. Projections are computed in your browser. Kickers and defenses aren't included. League data is saved in this browser.</div>`;
   const h=location.hash.slice(1); show(RENDER[h]?h:'rank');
+  autoSync(); document.addEventListener('visibilitychange',()=>{if(!document.hidden)autoSync()});
 }
 init();
 </script>

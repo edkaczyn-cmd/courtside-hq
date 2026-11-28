@@ -20,6 +20,7 @@ CT = ZoneInfo("America/Chicago")
 NOW = dt.datetime.now(CT)
 SEASON = NOW.year if NOW.month >= 3 else NOW.year - 1
 REL = "https://github.com/nflverse/nflverse-data/releases/download"
+IDS = "https://raw.githubusercontent.com/dynastyprocess/data/master/files/db_playerids.csv"   # the same player's id on each fantasy platform
 HEADERS = {"User-Agent": "Mozilla/5.0 (CourtsideHQ nightly refresh)"}
 OUT = "data/nfl.json"
 POS = ["QB", "RB", "WR", "TE"]
@@ -112,7 +113,30 @@ def headlines():
     return out[:30]
 
 
+def platform_ids():
+    """gsis id -> {sl: Sleeper id, es: ESPN id, yh: Yahoo id}, so league rosters can be matched without relying on names."""
+    try:
+        t = csv(IDS)
+    except Exception as e:  # the site still works without it: roster sync falls back to matching by name
+        log("WARN platform ids unavailable:", e)
+        return {}
+    out = {}
+    for r in t.itertuples():
+        if not isinstance(r.gsis_id, str):
+            continue
+        d = {}
+        for key, col in (("sl", "sleeper_id"), ("es", "espn_id"), ("yh", "yahoo_id")):
+            v = getattr(r, col, None)
+            if v is not None and str(v) not in ("nan", "NA", ""):
+                d[key] = str(v).split(".")[0]
+        if d:
+            out[r.gsis_id.strip()] = d
+    log("platform ids", len(out))
+    return out
+
+
 def main():
+    xids = platform_ids()
     wk = stat_cols(csv(f"{REL}/stats_player/stats_player_week_{SEASON}.csv"))
     wk = wk[(wk.season_type == "REG") & wk.position.isin(ALLPOS)]
     base = stat_cols(csv(f"{REL}/stats_player/stats_player_week_{SEASON - 1}.csv"))
@@ -212,6 +236,7 @@ def main():
                    exp=int(num(r.years_exp)), age=age_of(r.get("birth_date")), g=rows, b=b)
         if pid in inj_map:
             rec["inj"] = inj_map[pid]
+        rec.update(xids.get(pid, {}))
         players.append(rec)
     log("players", len(players))
 
