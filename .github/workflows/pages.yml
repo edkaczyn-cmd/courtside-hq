@@ -1,11 +1,10 @@
 name: Publish website
 
+# GitHub's built-in Pages build already publishes every commit on main, including the nightly data refresh.
+# This second publisher ran alongside it and failed now and then with "No artifacts named github-pages were found",
+# which sent a failure notice even though the site had published. It is kept as a manual fallback only:
+# Actions -> Publish website -> Run workflow.
 on:
-  push:
-    branches: [main]
-  workflow_run:
-    workflows: ["Nightly data refresh"]
-    types: [completed]
   workflow_dispatch:
 
 permissions:
