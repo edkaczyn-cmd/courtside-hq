@@ -127,6 +127,14 @@ def add_profit(rows, cost_key="cost", undrafted=None):
     return rows
 
 
+def prod_export(rows, fields):
+    """This season's production for every player with a draft cost or positive value, compact, for the League Winners
+    tab (it joins these to the Sleeper league sample): production against draft cost ('profit') and where he finished."""
+    keep = [r for r in rows if r.get("cost") is not None or (r.get("val") or 0) > 0]
+    keep.sort(key=lambda r: r.get("fin") or 9999)
+    return dict(fields=list(fields), rows=[[r.get(k) for k in fields] for r in keep])
+
+
 def round_of(c):
     return None if c is None else int((c - 1) // TEAMS) + 1
 
@@ -359,7 +367,7 @@ def nfl():
     rd_cut = med([r["rd"] or 16 for r in all_w]) or 6
 
     # ---- current season: who is beating their ADP, and who fits the profile for next year
-    cur_block, targets = None, None
+    cur_block, targets, prod = None, None, None
     if cur in lines:
         try:
             ep = espn("ffl", cur, "PPR", 450)
@@ -387,6 +395,7 @@ def nfl():
                                  use=r1(u), use4=r1(u4), use_prev=r1(nfl_usage(pv)) if pv else None, tds=p["tds"],
                                  _p=p))
             add_profit(rows, undrafted=180)
+            prod = prod_export(rows, ("n", "pos", "t", "cost", "val", "pts", "ppg", "fin", "profit"))
             beat = winners_of(rows, n=20)
             cur_block = dict(key=str(cur), label=f"{cur} so far", cost="ESPN ADP", done=False, weeks=weeks,
                              winners=[{k: v for k, v in r.items() if k != "_p"} for r in beat],
@@ -497,7 +506,7 @@ def nfl():
                 intro="League winners are the players whose production beat their draft cost by the most. Value is half-PPR points above a replacement starter at the position in a 12-team league; a draft slot is worth what the player who finished in that slot produced.",
                 anatomy=dict(span=f"{seasons[0]}–{seasons[-1]}", n=len(all_w), summary=summary, bands=bands,
                              positions=pos_mix, traits=traits, usage=use_by_pos),
-                seasons=([cur_block] if cur_block else []) + out_seasons[::-1], targets=targets,
+                seasons=([cur_block] if cur_block else []) + out_seasons[::-1], targets=targets, prod=prod,
                 cols=[dict(k="pos", label="Pos"), dict(k="cost", label="ADP", fmt="0"), dict(k="fin", label="Finish", fmt="0"),
                       dict(k="ppg", label="PPG", fmt="1"), dict(k="age", label="Age", fmt="1"),
                       dict(k="use", label="Usage", fmt="1", tip="QB: rush yds/game · RB: rush share + ½ target share · WR/TE: target share %"),
@@ -730,6 +739,7 @@ def nba():
                 intro="League winners are the players whose 9-category value beat their draft cost by the most (12 teams, season totals, so games played count). A draft slot is worth what the player who finished in that slot produced. The season in progress is judged per game.",
                 anatomy=dict(span=f"{done[0] - 1}-{str(done[-1])[2:]}", n=len(all_w), summary=summary, bands=bands, traits=traits),
                 seasons=out_seasons[::-1], targets=targets, dynasty=dynasty,
+                prod=prod_export(cur_rows, ("n", "pos", "t", "cost", "val", "vpg", "gp", "fin", "profit")) if cur in data else None,
                 cols=[dict(k="pos", label="Pos"), dict(k="cost", label="Cost", fmt="0", tip="ADP, or ESPN preseason rank where ADP isn't kept"),
                       dict(k="age", label="Age", fmt="1"),
                       dict(k="fin", label="Finish", fmt="0"), dict(k="gp", label="GP", fmt="0"), dict(k="mpg", label="MPG", fmt="1"),

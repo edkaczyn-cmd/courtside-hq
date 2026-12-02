@@ -54,6 +54,7 @@ TYPE = {0: "R", 1: "K", 2: "D"}
 TYPE_NAME = {"R": "Redraft", "K": "Keeper", "D": "Dynasty"}
 PO_WEIGHT = 2.0        # fantasy-playoff weeks count double toward weekly wins added
 MIN_N = 100            # fewest rostering teams before a player gets ranked (smaller slices scale this down)
+FIN_CUT = {"nfl": 36, "nba": 60}   # "scores a ton": finished in the top 36 (football) / 60 (basketball) by value this season
 MAX_ROUND = 16         # Rd 16+ and undrafted share one bucket
 WORKERS = 12
 ZERO = [0, 0, 0.0, 0, 0.0]          # n, top2, expected top2, playoff, expected playoff
@@ -304,6 +305,26 @@ def espn_adp(sport, players, season):
     return out
 
 
+def load_prod(path, info):
+    """Player id -> (profit, value, finish) by joining the Best Values data to the Sleeper players by name."""
+    d = load_json(path, {}).get("prod")
+    if not d:
+        return {}
+    f = d["fields"]
+    by = collections.defaultdict(list)
+    for r in d["rows"]:
+        by[norm(r[f.index("n")])].append(r)
+    out = {}
+    for pid, (nm, pos, _t) in info.items():
+        c = by.get(norm(nm))
+        if c:
+            r = next((x for x in c if x[f.index("pos")].split("/")[0] == pos), c[0])
+            pr, v, fin = r[f.index("profit")], r[f.index("val")], r[f.index("fin")]
+            if None not in (pr, v, fin):
+                out[pid] = (round(pr, 1), round(v, 1), fin)   # rounded here so the page and this script score the same numbers
+    return out
+
+
 def round_of(cost):
     if not cost:
         return MAX_ROUND
@@ -550,8 +571,9 @@ def combine(cells, acc, keys):
     return L, P
 
 
-def compute(L, P, rd, K=PO_WEIGHT):
-    """Per player metrics. `rd` maps player id -> draft round (1-16). Mirrors winners.js exactly."""
+def compute(L, P, rd, K=PO_WEIGHT, prod=None, fin_cut=36):
+    """Per player metrics. `rd` maps player id -> draft round (1-16). Mirrors winners.js exactly.
+    `prod` maps player id -> (profit, value, finish): this season's production against his draft cost, from the Best Values data."""
     bk = collections.defaultdict(lambda: [0.0] * 5)      # n, top2, playoff, share weight S, wins added
     for pid, v in P.items():
         b = bk[rd.get(pid, MAX_ROUND)]
@@ -588,16 +610,31 @@ def compute(L, P, rd, K=PO_WEIGHT):
     # scale (centre and spread among the ranked players) before blending, so no single component can dominate.
     thr = min(MIN_N, max(10, round(0.06 * L)))
     pool = [r for r in rows if r["n"] >= thr]
-    scale = {}
-    for key in ("z_rd", "z_po", "z_wa"):
-        v = [r[key] for r in pool if r[key] is not None]
+
+    def scale_of(vals):
+        v = [x for x in vals if x is not None]
         m = sum(v) / len(v) if v else 0.0
         sd = math.sqrt(sum((x - m) ** 2 for x in v) / len(v)) if len(v) > 1 else 0.0
-        scale[key] = (m, sd if sd > 0 else 1.0)
+        return m, (sd if sd > 0 else 1.0)
+
     for r in rows:
-        parts = [(w_, (r[k] - scale[k][0]) / scale[k][1]) for w_, k in ((0.5, "z_rd"), (0.25, "z_po"), (0.25, "z_wa")) if r[k] is not None]
-        r["score"] = sum(w_ * z for w_, z in parts) / sum(w_ for w_, _ in parts) if parts else None
-        r["winner"] = bool(r["n"] >= thr and r["z_rd"] is not None and r["z_rd"] >= 3 and (r["lift_rd"] or 0) >= 1.2)
+        pr = (prod or {}).get(r["pid"])
+        r["profit"], r["val"], r["fin"] = (pr if pr else (None, None, None))
+    scale = {k: scale_of([r[k] for r in pool]) for k in ("z_rd", "z_po", "z_wa", "profit", "val")}
+    std = lambda r, k: (r[k] - scale[k][0]) / scale[k][1]
+    for r in rows:
+        parts = [(w_, std(r, k)) for w_, k in ((0.5, "z_rd"), (0.25, "z_po"), (0.25, "z_wa")) if r[k] is not None]
+        r["s_team"] = sum(w_ * z for w_, z in parts) / sum(w_ for w_, _ in parts) if parts else None
+        # League Winner score = equal thirds: top-2 rate (with playoffs and wins added), production vs ADP, points value
+        thirds = [r["s_team"]] + ([std(r, "profit"), std(r, "val")] if r["profit"] is not None else [])
+        thirds = [x for x in thirds if x is not None]
+        # with production data in hand, a player who has none (undrafted and not producing) has not passed the test
+        r["score"] = sum(thirds) / len(thirds) if thirds and (r["profit"] is not None or not prod) else None
+        # the badge needs all three tests
+        r["t_top2"] = bool(r["n"] >= thr and r["z_rd"] is not None and r["z_rd"] >= 3 and (r["lift_rd"] or 0) >= 1.2)
+        r["t_adp"] = bool(r["profit"] is not None and r["profit"] > 0)
+        r["t_pts"] = bool(r["fin"] is not None and r["fin"] <= fin_cut)
+        r["winner"] = r["t_top2"] and r["t_adp"] and r["t_pts"]
     return rows
 
 
@@ -630,7 +667,10 @@ def print_tops(rows, info, L):
          [lambda r: f"{100*r['share']:5.1f}% vs {100*r['rb']:4.1f}% rd", lambda r: f"x{r['lift_rd']:.2f} z={r['z_rd']:.1f}", lambda r: f"n={r['n']}"], MIN_N),
         ("(c) weekly wins added per league (playoff weeks x%g)" % PO_WEIGHT, "z_wa",
          [lambda r: f"{r['wa_n']:+.2f} wins/league vs {r['wa_peer']:+.2f} for round peers", lambda r: f"z={r['z_wa']:.1f}", lambda r: f"n={r['n']}"], MIN_N),
-        ("League Winner score", "score", [lambda r: f"score {r['score']:.2f}", lambda r: f"top2 z={r['z_rd']:.1f}" if r['z_rd'] is not None else "", lambda r: f"n={r['n']}"], MIN_N),
+        ("League Winner score (WINNER = clears all three tests)", "score",
+         [lambda r: f"score {r['score']:.2f}", lambda r: f"top2 z={r['z_rd']:.1f}" if r['z_rd'] is not None else "",
+          lambda r: (f"vs ADP {r['profit']:+.0f}, finish #{r['fin']}" if r['profit'] is not None else "no production data"),
+          lambda r: "WINNER" if r["winner"] else "tests " + "".join(k for k, ok in (("T", r["t_top2"]), ("A", r["t_adp"]), ("P", r["t_pts"])) if ok)], MIN_N),
     ]
     need = min(MIN_N, max(10, round(0.06 * L)))
     sets = [(t, k, c, need if n else 0) for t, k, c, n in sets]
@@ -748,15 +788,17 @@ def main():
         if i[0] and (OFFENSE[sport] is None or i[1] in OFFENSE[sport]):
             pl[pid] = [i[0], i[1], i[2], rd.get(pid, MAX_ROUND), cost.get(pid), per]
     # the same player set the page will see, so Python and the page compute identical baselines
-    rows = compute(L, {pid: P[pid] for pid in pl}, rd)
+    prod = load_prod(os.path.join(a.data_dir, f"winners_{sport}.json"), info)
+    rows = compute(L, {pid: P[pid] for pid in pl}, rd, prod=prod, fin_cut=FIN_CUT[sport])
     ch = {k: {pid: [v[0], v[1], round(v[2], 3)] for pid, v in d.items() if v[0] >= 5} for k, d in state["champ"].items() if k != "_n"}
     out = {"sport": sport, "season": season, "week": week, "updated": now.isoformat(timespec="seconds"),
-           "po_weight": PO_WEIGHT, "min_n": MIN_N, "dims": DIMS[sport],
+           "po_weight": PO_WEIGHT, "min_n": MIN_N, "fin_cut": FIN_CUT[sport], "dims": DIMS[sport],
            "leagues": {"total": sum(by_type.values()), **by_type},
            "cells": {k: c["L"] for k, c in cells.items()},
            "weeks_covered": sorted({m["dn"] for m in state["sample"].values()})[-1:] or [0],
            "champ": {"leagues": state["champ"].get("_n", 0), "p": ch} if state["champ"].get("_n") else None,
            "sources": "Sleeper public API (leagues, rosters, matchups, brackets); ESPN fantasy (draft cost used for round matching)",
+           "prod": {pid: list(pr) for pid, pr in prod.items() if pid in pl},
            "pl": pl}
 
     # ---- history: one dated snapshot per week, a frozen "entering playoffs" snapshot, championship rates
