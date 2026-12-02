@@ -222,21 +222,27 @@
     // Teams in one league are not independent, so raw z-scores run wider than 1: put each component on a common
     // scale (centre and spread among the ranked players) before blending. Same as compute() in the Python script.
     const thr = Math.min(d.min_n, Math.max(10, Math.round(0.06 * L)));
-    const pool = rows.filter(r => r.cnt >= thr), scale = {};
-    ['z_rd', 'z_po', 'z_wa'].forEach(k => {
+    const pool = rows.filter(r => r.cnt >= thr), scale = {}, prod = d.prod || {}, hasProd = Object.keys(prod).length > 0;
+    rows.forEach(r => { const q = prod[r.pid]; r.profit = q ? q[0] : null; r.val = q ? q[1] : null; r.fin = q ? q[2] : null; });
+    ['z_rd', 'z_po', 'z_wa', 'profit', 'val'].forEach(k => {
       const v = pool.map(r => r[k]).filter(x => x != null);
       const m = v.length ? v.reduce((a, x) => a + x, 0) / v.length : 0;
       const sd = v.length > 1 ? Math.sqrt(v.reduce((a, x) => a + (x - m) ** 2, 0) / v.length) : 0;
       scale[k] = [m, sd > 0 ? sd : 1];
     });
+    const std = (r, k) => (r[k] - scale[k][0]) / scale[k][1];
     rows.forEach(r => {
-      const parts = [[0.5, 'z_rd'], [0.25, 'z_po'], [0.25, 'z_wa']].filter(x => r[x[1]] != null).map(x => [x[0], (r[x[1]] - scale[x[1]][0]) / scale[x[1]][1]]);
-      r.score = parts.length ? parts.reduce((a, x) => a + x[0] * x[1], 0) / parts.reduce((a, x) => a + x[0], 0) : null;
-      r.winner = false;
+      const parts = [[0.5, 'z_rd'], [0.25, 'z_po'], [0.25, 'z_wa']].filter(x => r[x[1]] != null).map(x => [x[0], std(r, x[1])]);
+      r.s_team = parts.length ? parts.reduce((a, x) => a + x[0] * x[1], 0) / parts.reduce((a, x) => a + x[0], 0) : null;
+      // League Winner score = equal thirds: top-2 rate (with playoffs and wins added), production vs ADP, points value
+      const th = [r.s_team, ...(r.profit != null ? [std(r, 'profit'), std(r, 'val')] : [])].filter(x => x != null);
+      r.score = th.length && (r.profit != null || !hasProd) ? th.reduce((a, x) => a + x, 0) / th.length : null;
+      // the badge needs all three tests (live view only: snapshots hold no production)
+      r.t_top2 = !!(r.cnt >= thr && r.z_rd != null && r.z_rd >= 3 && (r.lift_rd || 0) >= 1.2);
+      r.t_adp = r.profit != null && r.profit > 0;
+      r.t_pts = r.fin != null && r.fin <= (d.fin_cut || 36);
+      r.winner = !snap && r.t_top2 && r.t_adp && r.t_pts;
     });
-    // WINNER goes to the 20 best League Winner scores, as long as the top-2 rate is clearly above the round norm
-    pool.filter(r => r.score != null && r.z_rd != null && r.z_rd >= 3 && (r.lift_rd || 0) >= 1.2)
-      .sort((a, b) => b.score - a.score).slice(0, 20).forEach(r => { r.winner = true; });
     return { L, rows, thr };
   }
 
@@ -266,6 +272,7 @@
     const minn = st.minn || thr;
     const tk = f.type && f.type !== 'any' ? f.type : 'all';
     const hasOwn = !!(fn && fn.status && fn.status().loaded);
+    const hasProd = !!(d.prod && Object.keys(d.prod).length);
     all.forEach(r => { r._own = hasOwn ? fn(r.n) : null; });
     const hasCh = !!(d.champ && d.champ.p);
     const sorts = { score: ['League Winner score', r => r.score], pct: ['% of top-2 teams', r => r.pct], lift: ['Top-2 rate vs baseline', r => r.lift],
@@ -276,7 +283,7 @@
     const val = sorts[st.sort][1];
     let rows = all.filter(r => r.cnt >= minn && (st.pos === 'ALL' || r.pos === st.pos) && ownOk(r, hasOwn ? st.own : 'all') && val(r) != null);
     rows.sort((a, b) => val(b) - val(a));
-    const total = rows.length; rows = rows.slice(0, 60);
+    const total = rows.length; rows = rows.slice(0, 20);
     // trend: share of all top-2 teams that roster him, by week (same league type), ending with the live number
     const series = pid => {
       if (snap || !snaps.length) return null;
@@ -301,23 +308,26 @@
       <th title="The baseline: 2 ÷ league size, averaged over the leagues he is in">Baseline</th>
       <th title="His top-2 rate against players drafted in the same round (×1.00 = typical for the round). z is how many standard errors above or below.">vs same round</th>
       <th title="Wins this player added per league he is in: each team's weekly result (+½ win, −½ loss) split among its starters by their share of the team's points; fantasy-playoff weeks count ×${d.po_weight}. Peers = the same measure for players drafted in his round.">Wins added / lg</th>
+      ${hasProd ? '<th title="This season\'s production minus what his draft slot paid for (the Best Values number), and where he ranks among scorers by value. The badge needs a positive number and a finish inside the top ' + (d.fin_cut || 36) + '.">Vs ADP / finish</th>' : ''}
       ${snap ? '' : '<th title="Share of all top-2 teams that roster him, week by week">Trend</th>'}${hasCh ? '<th title="Of the teams that started him in the fantasy playoffs, the share that won the title (baseline: 1 ÷ playoff teams)">Title rate</th>' : ''}`;
     const body = rows.map(r => {
       const sr = series(r.pid), last = sr && sr.pts.length ? sr.pts[sr.pts.length - 1] : null, prev = sr && sr.pts.length > 1 ? sr.pts[sr.pts.length - 2] : null;
       const dl = r.pct != null && last != null && prev != null ? r.pct - prev : null;
-      return `<tr><td class="l"><b>${e(r.n)}</b><span class="meta">${e(r.t || '')}</span>${r.winner ? '<span class="lw-badge" title="One of the 20 best League Winner scores in this view">WINNER</span>' : ''}</td>${hasOwn ? ownCell(r) : ''}
+      return `<tr><td class="l"><b>${e(r.n)}</b><span class="meta">${e(r.t || '')}</span>${r.winner ? '<span class="lw-badge" title="Clears all three tests: top-2 rate above his draft round, beat his ADP this season, and a top-${d.fin_cut || 36} scorer">WINNER</span>' : ''}</td>${hasOwn ? ownCell(r) : ''}
         <td class="l">${e(r.pos)}</td><td title="${r.adp ? 'ESPN ADP ' + fmt(r.adp, '1') : 'No ADP: late pick or undrafted'}">${r.rd >= 16 ? '16+' : r.rd}</td><td>${fmt(r.cnt, '0')}</td>
         <td><b>${pct1(r.pct)}</b></td><td><b>${pct1(100 * r.share)}</b></td><td>${pct1(100 * r.base)}</td>
         <td title="${r.z_rd != null ? 'z = ' + r.z_rd.toFixed(1) : ''}">${xf(r.lift_rd)}<span class="lw-sub">${r.z_rd != null ? 'z ' + (r.z_rd >= 0 ? '+' : '') + r.z_rd.toFixed(1) : ''}</span></td>
         <td class="${r.wa_n > 0 ? 'lw-up' : r.wa_n < 0 ? 'lw-dn' : ''}">${r.wa_n == null ? '–' : (r.wa_n > 0 ? '+' : '') + r.wa_n.toFixed(2)}<span class="lw-sub">${r.wa_peer == null ? '' : 'peers ' + (r.wa_peer > 0 ? '+' : '') + r.wa_peer.toFixed(2)}</span></td>
+        ${hasProd ? `<td class="${r.profit > 0 ? 'lw-up' : r.profit < 0 ? 'lw-dn' : ''}">${r.profit == null ? '–' : (r.profit > 0 ? '+' : '') + r.profit.toFixed(0)}<span class="lw-sub">${r.fin == null ? 'no production data' : 'finish #' + r.fin}</span></td>` : ''}
         ${snap ? '' : `<td>${sr ? spark(sr.pts, sr.lb) : '<span class="meta" style="margin:0">–</span>'}${dl != null ? `<span class="lw-sub">${dl >= 0 ? '▲' : '▼'} ${Math.abs(dl).toFixed(1)} pts vs last wk</span>` : ''}</td>`}
         ${hasCh ? `<td>${r.champ ? `<b>${pct1(r.champ.rate)}</b><span class="lw-sub">base ${pct1(r.champ.base)} · ${r.champ.n} teams</span>` : '–'}</td>` : ''}</tr>`;
     }).join('');
     const small = L < 60 ? `<div class="note" style="margin:8px 0">Only ${L} sampled leagues match these filters, so the percentages are noisy. Widen a filter for a steadier read.</div>` : '';
     return `<div class="card"><div class="sec-h"><h2>🏆 League winners: who is on the teams that finish 1st and 2nd</h2><span class="meta">${fmt(lc.total, '0')} public Sleeper leagues · ${['R', 'K', 'D'].filter(k => lc[k]).map(k => `${fmt(lc[k], '0')} ${({ R: 'redraft', K: 'keeper', D: 'dynasty' })[k]}`).join(' · ')} · updated ${upd}${snap ? '' : ''}</span></div>
-      <ul class="lw-def"><li><b>Main test:</b> the share of teams rostering him that finish in the top 2 (and make the playoffs), against what players drafted in the <i>same round</i> manage. A first-round pick qualifies by beating other first-rounders, not by beating the field.</li>
-      <li><b>Weekly wins added:</b> each team's weekly result credited to its starters by their share of the team's points; fantasy-playoff weeks count ×${d.po_weight}.</li>
-      <li><b>League Winner score</b> blends the three as standard errors above the same-round norm (50% top-2, 25% playoffs, 25% wins added). Each part is scaled against the other ranked players first so none dominates. WINNER marks the 20 best scores, provided the top-2 rate is at least 1.2× the round norm and 3+ standard errors above it.</li></ul>
+      <ul class="lw-def"><li><b>League Winners are players who beat their ADP, score a ton of points, and sit on the teams that are 1st or 2nd right now.</b> The list shows the 20 best on a score that weighs those three equally.</li>
+      <li><b>Top-2 test:</b> the share of teams rostering him that finish 1st or 2nd (and make the playoffs) against players drafted in the <i>same round</i>; wins added credits each team's weekly result to its starters by share of team points, fantasy-playoff weeks ×${d.po_weight}. Ranked on teams, not on who owns the most of the top teams.</li>
+      <li><b>ADP test:</b> this season's production minus what his draft slot paid for (the Best Values number). <b>Points test:</b> a top-${d.fin_cut || 36} scorer by value this season.</li>
+      <li><b>WINNER badge</b> = clears all three: top-2 rate at least 1.2× the round norm and 3+ standard errors above it, beat his ADP, and a top-${d.fin_cut || 36} scorer. Players can rank in the top 20 without it; the badge marks the better ones.</li></ul>
       <div class="bar" style="margin:10px 0 6px">${filt}
       <label>Position${sel('lr-pos', poss.map(x => [x, x]), st.pos)}</label>
       <label>Rank by${sel('lr-sort', Object.entries(sorts).map(([k, v]) => [k, v[0]]), st.sort)}</label>
@@ -326,7 +336,7 @@
       ${snaps.length || (hist && hist.entering_playoffs) ? `<label>Snapshot${sel('lr-snap', snapOpts, st.snap || 'live')}</label>` : ''}
       ${fn && fn.settings ? '<button class="btn sm" id="lr-match">Match my league</button>' : ''}</div>
       ${mnote}${snap ? `<div class="note" style="margin:6px 0">Showing the <b>${e(snapLbl)}</b> snapshot (${e(snap.date)}). Snapshots keep league type only, so the other filters are off, and wins added and playoff rate are not shown.</div>` : ''}${small}
-      ${rows.length ? `<div class="tw"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div><p class="sub" style="margin-top:8px">${total > 60 ? `Top 60 of ${total} players. ` : ''}${L ? `${fmt(L, '0')} leagues match, so ${fmt(2 * L, '0')} teams finished 1st or 2nd. ` : ''}Ranked players are rostered in at least ${minn} leagues.</p>` : '<div class="empty">No players match these filters.</div>'}
+      ${rows.length ? `<div class="tw"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div><p class="sub" style="margin-top:8px">${total > 20 ? `Top 20 of ${total} players. ` : ''}${L ? `${fmt(L, '0')} leagues match, so ${fmt(2 * L, '0')} teams finished 1st or 2nd. ` : ''}Ranked players are rostered in at least ${minn} leagues.</p>` : '<div class="empty">No players match these filters.</div>'}
       <p class="sub" style="margin-top:6px">This is a snowball sample of public Sleeper leagues, not a random one: it leans dynasty and superflex, and managers are more active than average. Use the league-type filter before reading too much into one number. Draft round comes from this year's ESPN redraft ADP, so rookies and dynasty-only values are rounded to the nearest redraft price. Sources: ${e(d.sources)}.</p></div>`;
   }
 
