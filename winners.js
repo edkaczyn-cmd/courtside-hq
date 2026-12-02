@@ -232,8 +232,11 @@
     rows.forEach(r => {
       const parts = [[0.5, 'z_rd'], [0.25, 'z_po'], [0.25, 'z_wa']].filter(x => r[x[1]] != null).map(x => [x[0], (r[x[1]] - scale[x[1]][0]) / scale[x[1]][1]]);
       r.score = parts.length ? parts.reduce((a, x) => a + x[0] * x[1], 0) / parts.reduce((a, x) => a + x[0], 0) : null;
-      r.winner = r.cnt >= thr && r.z_rd != null && r.z_rd >= 3 && (r.lift_rd || 0) >= 1.2;
+      r.winner = false;
     });
+    // WINNER goes to the 20 best League Winner scores, as long as the top-2 rate is clearly above the round norm
+    pool.filter(r => r.score != null && r.z_rd != null && r.z_rd >= 3 && (r.lift_rd || 0) >= 1.2)
+      .sort((a, b) => b.score - a.score).slice(0, 20).forEach(r => { r.winner = true; });
     return { L, rows, thr };
   }
 
@@ -302,7 +305,7 @@
     const body = rows.map(r => {
       const sr = series(r.pid), last = sr && sr.pts.length ? sr.pts[sr.pts.length - 1] : null, prev = sr && sr.pts.length > 1 ? sr.pts[sr.pts.length - 2] : null;
       const dl = r.pct != null && last != null && prev != null ? r.pct - prev : null;
-      return `<tr><td class="l"><b>${e(r.n)}</b><span class="meta">${e(r.t || '')}</span>${r.winner ? '<span class="lw-badge" title="Top-2 rate is well above players drafted in his round">WINNER</span>' : ''}</td>${hasOwn ? ownCell(r) : ''}
+      return `<tr><td class="l"><b>${e(r.n)}</b><span class="meta">${e(r.t || '')}</span>${r.winner ? '<span class="lw-badge" title="One of the 20 best League Winner scores in this view">WINNER</span>' : ''}</td>${hasOwn ? ownCell(r) : ''}
         <td class="l">${e(r.pos)}</td><td title="${r.adp ? 'ESPN ADP ' + fmt(r.adp, '1') : 'No ADP: late pick or undrafted'}">${r.rd >= 16 ? '16+' : r.rd}</td><td>${fmt(r.cnt, '0')}</td>
         <td><b>${pct1(r.pct)}</b></td><td><b>${pct1(100 * r.share)}</b></td><td>${pct1(100 * r.base)}</td>
         <td title="${r.z_rd != null ? 'z = ' + r.z_rd.toFixed(1) : ''}">${xf(r.lift_rd)}<span class="lw-sub">${r.z_rd != null ? 'z ' + (r.z_rd >= 0 ? '+' : '') + r.z_rd.toFixed(1) : ''}</span></td>
@@ -314,7 +317,7 @@
     return `<div class="card"><div class="sec-h"><h2>🏆 League winners: who is on the teams that finish 1st and 2nd</h2><span class="meta">${fmt(lc.total, '0')} public Sleeper leagues · ${['R', 'K', 'D'].filter(k => lc[k]).map(k => `${fmt(lc[k], '0')} ${({ R: 'redraft', K: 'keeper', D: 'dynasty' })[k]}`).join(' · ')} · updated ${upd}${snap ? '' : ''}</span></div>
       <ul class="lw-def"><li><b>Main test:</b> the share of teams rostering him that finish in the top 2 (and make the playoffs), against what players drafted in the <i>same round</i> manage. A first-round pick qualifies by beating other first-rounders, not by beating the field.</li>
       <li><b>Weekly wins added:</b> each team's weekly result credited to its starters by their share of the team's points; fantasy-playoff weeks count ×${d.po_weight}.</li>
-      <li><b>League Winner score</b> blends the three as standard errors above the same-round norm (50% top-2, 25% playoffs, 25% wins added). Each part is scaled against the other ranked players first so none dominates. WINNER = top-2 rate at least 1.2× the round norm and 3+ standard errors above it.</li></ul>
+      <li><b>League Winner score</b> blends the three as standard errors above the same-round norm (50% top-2, 25% playoffs, 25% wins added). Each part is scaled against the other ranked players first so none dominates. WINNER marks the 20 best scores, provided the top-2 rate is at least 1.2× the round norm and 3+ standard errors above it.</li></ul>
       <div class="bar" style="margin:10px 0 6px">${filt}
       <label>Position${sel('lr-pos', poss.map(x => [x, x]), st.pos)}</label>
       <label>Rank by${sel('lr-sort', Object.entries(sorts).map(([k, v]) => [k, v[0]]), st.sort)}</label>

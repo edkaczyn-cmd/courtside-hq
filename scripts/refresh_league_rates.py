@@ -54,6 +54,7 @@ TYPE = {0: "R", 1: "K", 2: "D"}
 TYPE_NAME = {"R": "Redraft", "K": "Keeper", "D": "Dynasty"}
 PO_WEIGHT = 2.0        # fantasy-playoff weeks count double toward weekly wins added
 MIN_N = 100            # fewest rostering teams before a player gets ranked (smaller slices scale this down)
+WINNERS = 20           # how many players per view carry the WINNER badge
 MAX_ROUND = 16         # Rd 16+ and undrafted share one bucket
 WORKERS = 12
 ZERO = [0, 0, 0.0, 0, 0.0]          # n, top2, expected top2, playoff, expected playoff
@@ -597,7 +598,11 @@ def compute(L, P, rd, K=PO_WEIGHT):
     for r in rows:
         parts = [(w_, (r[k] - scale[k][0]) / scale[k][1]) for w_, k in ((0.5, "z_rd"), (0.25, "z_po"), (0.25, "z_wa")) if r[k] is not None]
         r["score"] = sum(w_ * z for w_, z in parts) / sum(w_ for w_, _ in parts) if parts else None
-        r["winner"] = bool(r["n"] >= thr and r["z_rd"] is not None and r["z_rd"] >= 3 and (r["lift_rd"] or 0) >= 1.2)
+        r["winner"] = False
+    # WINNER goes to the 20 best League Winner scores, as long as the top-2 rate is clearly above the round norm
+    cands = [r for r in pool if r["score"] is not None and r["z_rd"] is not None and r["z_rd"] >= 3 and (r["lift_rd"] or 0) >= 1.2]
+    for r in sorted(cands, key=lambda r: -r["score"])[:WINNERS]:
+        r["winner"] = True
     return rows
 
 
