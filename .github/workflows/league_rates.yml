@@ -1,0 +1,51 @@
+name: Weekly league-winner rates
+
+on:
+  schedule:
+    - cron: "30 10 * * 3"   # Wednesdays, about 4:30 AM Central: Monday night's games are final and Sleeper has moved to the new week
+  workflow_dispatch:         # run it any time from the Actions tab
+
+permissions:
+  contents: write
+
+concurrency:
+  group: league-rates
+  cancel-in-progress: false
+
+jobs:
+  rates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Football league rates (public Sleeper leagues)
+        # The first run has to read every sampled league's past weeks, which takes several passes. The script
+        # exits with code 10 while weeks are left; later weeks add one pass of new results per league.
+        run: |
+          for i in 1 2 3 4 5; do
+            python scripts/refresh_league_rates.py --sport nfl --max-minutes 20 && break
+            rc=$?
+            [ $rc -eq 10 ] || { echo "stopped with code $rc"; break; }
+          done
+        continue-on-error: true
+      - name: Basketball league rates (public Sleeper leagues)
+        run: |
+          for i in 1 2 3 4 5; do
+            python scripts/refresh_league_rates.py --sport nba --max-minutes 20 && break
+            rc=$?
+            [ $rc -eq 10 ] || { echo "stopped with code $rc"; break; }
+          done
+        continue-on-error: true
+      - name: Commit updated data
+        run: |
+          git config user.name "courtside-bot"
+          git config user.email "courtside-bot@users.noreply.github.com"
+          git add data/league_rates_*.json
+          git diff --cached --quiet && { echo "No changes"; exit 0; }
+          git commit -m "League rates $(date -u +%Y-%m-%d)"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push
