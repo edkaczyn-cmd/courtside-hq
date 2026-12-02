@@ -122,7 +122,7 @@ a{color:var(--acc2)}
 </main>
 <footer id="foot"></footer>
 <div class="modal" id="modal"><div class="card" id="mcard"></div></div>
-<script src="winners.js?v=8"></script>
+<script src="winners.js?v=9"></script>
 <script>
 "use strict";
 /* ---------- helpers ---------- */
@@ -778,6 +778,7 @@ function winOwner(name){const p=BYKEY[norm(name)];const o=p?OWN[p.id]:null;
   if(o!=null) return o===L.my?{s:'mine',label:'Your team'}:{s:'team',label:(L.teams[o]&&L.teams[o].name)||'Another team'};
   return fullLeague()?{s:'fa',label:'Free agent'}:{s:'unk',label:'Not on loaded rosters'};}
 winOwner.status=()=>({loaded:leagueLoaded(),full:fullLeague(),league:L.name||'your league'});
+winOwner.settings=()=>({type:L.type==='guillotine'?'redraft':(L.type||'redraft'),sf:/SFLEX/.test(String(L.slots))||(String(L.slots).match(/\bQB\b/g)||[]).length>1,rec:(L.scoring||{}).rec,size:L.size});
 const RENDER={rank:renderRank,trade:renderTrade,moves:renderMoves,guil:renderGuil,week:renderWeek,win:()=>window.renderWinners($('#t-win'),'nfl',winOwner),draft:renderDraft,league:renderLeague};
 let TAB='rank';
 function show(t){if(t==='guil'&&!isGuil())t='rank';$('#nav-guil').classList.toggle('hide',!isGuil());TAB=t;document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));Object.keys(RENDER).forEach(k=>$('#t-'+k).classList.toggle('hide',k!==t));RENDER[t]();try{history.replaceState(null,'','#'+t)}catch(e){}window.scrollTo(0,0)}
