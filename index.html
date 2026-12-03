@@ -124,7 +124,7 @@ a{color:var(--acc2)}
 <div class="modal" id="modal"><div class="card" id="mcard"></div></div>
 
 <script src="winners.js?v=10"></script>
-<script src="standings.js?v=3"></script>
+<script src="standings.js?v=4"></script>
 <script>
 "use strict";
 /* ---------- constants & helpers ---------- */
@@ -651,7 +651,7 @@ function renderStand(){
   const catRank=models.map((m,i)=>cats.map(c=>1+models.filter((o,j)=>j!==i&&(CATS[c].neg?catMean(o,c)<catMean(m,c):catMean(o,c)>catMean(m,c))).length));
   CHQStand.render(el,{sport:'nba',title:'📈 Projected standings & power rankings',
     intro:`Where every team in <b>${esc(L.name)}</b> is likely to finish, from today's record, each roster's rest-of-season projections in your scoring categories, and the weeks left. Each simulated week compares two teams' projected category totals head to head.`,
-    teams:L.teams.map((t,i)=>({name:t.name,me:i===L.my})),rec:S.rec,pf:null,weeks:S.weeks,spots:S.spots,schedule:null,strength,cats:{names:cats,rank:catRank},
+    teams:L.teams.map((t,i)=>({name:t.name,me:i===L.my})),rec:S.rec,pf:null,weeks:S.weeks,totalWeeks:REG_WEEKS,spots:S.spots,schedule:null,strength,cats:{names:cats,rank:catRank},
     mat:()=>({win,tie}),catP:byCat?()=>cp:null,gpw:byCat?cats.length:1,mode:S.mode||'cats',modeOpts:[['cats','Each category counts (Yahoo: Head-to-Head - Categories)'],['matchup','Matchup win/loss (Yahoo: Head-to-Head - Most Categories)']],powerLabel:byCat?'Category win % vs avg':'Matchup win % vs avg',powerTip:byCat?'Share of categories he would win against a typical team':'Chance of winning a weekly matchup against a typical team',openEditor:STAND_OPEN||S.rec.every(r=>!r[0]&&!r[1]&&!r[2]),
     editorHelp:'Enter each team\'s current record (wins-losses-ties) from Yahoo, or paste the standings page. Weeks left is the regular-season weeks still to play, counting this one (Yahoo\'s usual regular season is 18 weeks, with playoffs from week 19).',
     note:`<div class="note" style="margin-top:12px">${STAND_MSG?'<b>'+esc(STAND_MSG)+'</b> ':''}${missing.length?`No roster loaded for ${missing.map(esc).join(', ')}: ${missing.length>1?'they are':'that team is'} treated as an average team. `:''}How it works: each team's best lineup for your slots is filled by rest-of-season value, starters play about ${GPW} games a week (fewer if hurt), and the weekly spread in each category comes from how streaky that stat is. Your league's schedule isn't read from Yahoo, so each remaining week pairs teams at random; strength of schedule averages out. In "each category counts" scoring every category is its own win or loss in the standings. Trades, drops and injuries after today are not foreseen.</div>`,

@@ -125,7 +125,7 @@ a{color:var(--acc2)}
 <footer id="foot"></footer>
 <div class="modal" id="modal"><div class="card" id="mcard"></div></div>
 <script src="winners.js?v=10"></script>
-<script src="standings.js?v=3"></script>
+<script src="standings.js?v=4"></script>
 <script>
 "use strict";
 /* ---------- helpers ---------- */
@@ -838,7 +838,7 @@ function renderStand(){
   const sched=schedule&&S.nSched===weeks?'the real remaining schedule from Sleeper':schedule?'the real schedule for the weeks Sleeper has published and random pairings for the rest':'random weekly pairings (the real schedule is only read for Sleeper leagues)';
   CHQStand.render(el,{sport:'nfl',title:'📈 Projected standings & power rankings',
     intro:`Where every team in <b>${esc(L.name)}</b> is likely to finish, from today's record, every roster's projected lineup for each week left (byes, matchups and injuries included) and ${sched}.`,
-    teams:T.map(x=>({name:x.t.name,me:x.i===L.my})),rec,pf,usePF:true,median:!!S.median,weeks,spots:Math.min(S.spots,N),schedule,strength,mat:k=>mats[k],pfRem:M.map(r=>r.reduce((s,v)=>s+v,0)),cats:null,
+    teams:T.map(x=>({name:x.t.name,me:x.i===L.my})),rec,pf,usePF:true,median:!!S.median,weeks,totalWeeks:regLast(),spots:Math.min(S.spots,N),schedule,strength,mat:k=>mats[k],pfRem:M.map(r=>r.reduce((s,v)=>s+v,0)),cats:null,
     src:S.src==='sleeper'?'synced from Sleeper '+ago(S.at):'entered by hand',openEditor:STAND_OPEN||(!S0&&!linked),
     sync:linked?()=>{STAND_TRIED[L.sync.lid]=0;L.stand=null;renderStand()}:null,
     editorHelp:linked?'Sleeper fills these in on its own and keeps them current. Edit them only to override; a hand edit stops the schedule from being read until you re-sync.':'Enter each team\'s record and points for (or paste the standings page). Weeks left is the regular-season weeks still to play, counting this one. For a league that is not on Sleeper the schedule is drawn at random each week.',
