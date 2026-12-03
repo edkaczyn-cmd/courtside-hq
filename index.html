@@ -103,6 +103,7 @@ a{color:var(--acc2)}
   <button data-t="trade">Trade Analyzer</button>
   <button data-t="moves">Buy / Sell &amp; Pickups</button>
   <button data-t="week">My Week</button>
+  <button data-t="stand">📈 Standings</button>
   <button data-t="win">🏆 League Winners</button>
   <button data-t="draft">Mock Draft</button>
   <button data-t="league">League Setup</button>
@@ -114,6 +115,7 @@ a{color:var(--acc2)}
   <section id="t-trade" class="hide"></section>
   <section id="t-moves" class="hide"></section>
   <section id="t-week" class="hide"></section>
+  <section id="t-stand" class="hide"></section>
   <section id="t-win" class="hide"></section>
   <section id="t-draft" class="hide"></section>
   <section id="t-league" class="hide"></section>
@@ -122,6 +124,7 @@ a{color:var(--acc2)}
 <div class="modal" id="modal"><div class="card" id="mcard"></div></div>
 
 <script src="winners.js?v=10"></script>
+<script src="standings.js?v=3"></script>
 <script>
 "use strict";
 /* ---------- constants & helpers ---------- */
@@ -546,7 +549,7 @@ function syncNames(){L.teams.forEach(t=>t.names=(t.ids||[]).map(id=>P[id].n))}
 
 /* ---------- persistence ---------- */
 const STORE={mode:'local',db:null,uid:null};
-function serial(){return {name:L.name,format:L.format,size:L.size,roster:L.roster,slots:L.slots,cats:L.cats,punts:L.punts,my:L.my,teams:L.teams.map(t=>({name:t.name,names:(t.ids||[]).map(id=>P[id].n)}))}}
+function serial(){return {name:L.name,format:L.format,size:L.size,roster:L.roster,slots:L.slots,cats:L.cats,punts:L.punts,my:L.my,stand:L.stand||null,teams:L.teams.map(t=>({name:t.name,names:(t.ids||[]).map(id=>P[id].n)}))}}
 function hydrate(o){ if(!o) return; L=Object.assign(JSON.parse(JSON.stringify(DEFAULT_LEAGUE)),o); L.teams=(o.teams||[]).map(t=>({name:t.name,ids:(t.names||[]).map(n=>BYKEY[norm(n)]||BYABBR[norm(n)]).filter(Boolean).map(p=>p.id)})); L.cats=(L.cats||ALLCATS).filter(c=>CATS[c]); L.punts=(L.punts||[]).filter(c=>L.cats.includes(c)); }
 let LEAGUES={active:null,list:{}};
 const newId=()=>'lg'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
@@ -599,7 +602,64 @@ winOwner.status=()=>({loaded:leagueLoaded(),full:fullLeague(),league:L.name||'yo
 winOwner.format=()=>L.format||(/dynasty/i.test(L.name||'')?'dynasty':'redraft');
 winOwner.setFormat=v=>{L.format=v;save();};
 winOwner.settings=()=>({type:winOwner.format(),size:L.size});
-const RENDER={rank:renderRank,trade:renderTrade,moves:renderMoves,week:renderWeek,win:()=>window.renderWinners($('#t-win'),'nba',winOwner),draft:renderDraft,league:renderLeague};
+
+/* ---------- PROJECTED STANDINGS & POWER RANKINGS ----------
+   Head-to-head categories. Each team's starters are filled from its roster by rest-of-season value; every starter is
+   expected to play about 3.4 games a week (less if hurt). That gives each team an expected weekly total and spread in
+   every category, so any two teams have a chance of taking each category, and so of winning the matchup. The rest of the
+   season is then played out thousands of times from today's record. */
+const GPW=3.4, GAMEVAR=.5, CV={pts:.40,reb:.52,ast:.55,stl:.80,blk:.95,tpm:.72,to:.50}, NOISE=1.1;   // GAMEVAR: how much a player's games in a week vary (2 to 5)
+const FANTASY_START=new Date('2026-10-19T12:00:00'), REG_WEEKS=18;   // Yahoo's usual 18-week regular season, playoffs from week 19
+let STAND_OPEN=false, STAND_MSG='';
+function slotList(){return String(L.slots||'').toUpperCase().split(/[ ,]+/).map(s=>s==='UT'?'UTIL':s).filter(s=>['PG','SG','SF','PF','C','G','F','UTIL'].includes(s))}
+const slotOK=(s,p)=>s==='UTIL'||(s==='G'?p.pos.some(x=>x==='PG'||x==='SG'):s==='F'?p.pos.some(x=>x==='SF'||x==='PF'):p.pos.includes(s));
+function standStarters(ids){
+  const slots=slotList().map(s=>({s,p:null})), rank={PG:0,SG:0,SF:0,PF:0,C:0,G:1,F:1,UTIL:2};
+  const pl=ids.map(id=>P[id]).filter(p=>p&&p.ros&&p.v.rostot!=null).map(p=>({p,a:Math.min(1,p.ros.g/Math.max(1,p.ros.teamRem))})).filter(x=>x.a>=.3).sort((x,y)=>y.p.v.rostot-x.p.v.rostot);
+  const out=[]; pl.forEach(x=>{const open=slots.filter(sl=>!sl.p&&slotOK(sl.s,x.p)).sort((a,b)=>rank[a.s]-rank[b.s])[0]; if(open){open.p=x.p;out.push(x)}});
+  return out;
+}
+function nbaTeamModel(ids){
+  const st=standStarters(ids); if(!st.length) return null;
+  const S={fgm:0,fga:0,ftm:0,fta:0}, V={}; Object.keys(CV).forEach(k=>{S[k]=0;V[k]=0});
+  st.forEach(({p,a})=>{const g=GPW*a,r=p.ros; ['fgm','fga','ftm','fta'].forEach(k=>S[k]+=r[k]*g); Object.keys(CV).forEach(k=>{S[k]+=r[k]*g; V[k]+=g*(CV[k]*r[k])**2+a*GAMEVAR*r[k]**2})});
+  return {S,V,n:st.length};
+}
+function catMean(m,c){const d=CATS[c]; return d.pct?m.S[d.m]/Math.max(1,m.S[d.a]):m.S[d.k]}
+function catSd(m,c){const d=CATS[c]; if(d.pct){const p=catMean(m,c); return Math.sqrt(p*(1-p)/Math.max(1,m.S[d.a]))*1.25} return Math.sqrt(m.V[d.k])*NOISE}
+function standDefaults(N){
+  const wkIdx=Math.max(0,Math.round((new Date((DATA.week&&DATA.week.start||'2026-11-30')+'T12:00:00')-FANTASY_START)/(7*DAYMS)));
+  return {rec:Array.from({length:N},()=>[0,0,0]),weeks:Math.max(0,REG_WEEKS-wkIdx),spots:N>=10?6:Math.ceil(N/2),mode:'cats'};
+}
+function renderStand(){
+  const el=$('#t-stand'); ensureTeams();
+  if(!leagueLoaded()){el.innerHTML='<div class="card"><h2>Projected Standings &amp; Power Rankings</h2><div class="empty">Load at least two teams\' rosters in League Setup first. This tab compares every roster in your league to project the final standings.</div></div>';return}
+  const N=L.teams.length, d=standDefaults(N), cats=activeCats();
+  const S=L.stand=Object.assign({},d,L.stand||{}); S.rec=Array.from({length:N},(_,i)=>(S.rec[i]||[0,0,0]));
+  let models=L.teams.map(t=>nbaTeamModel(t.ids||[])); const have=models.filter(Boolean);
+  if(have.length<2){el.innerHTML='<div class="card"><div class="empty">Not enough rostered players with projections to compare teams.</div></div>';return}
+  const avg={S:{},V:{},n:0}; Object.keys(have[0].S).forEach(k=>{avg.S[k]=have.reduce((a,m)=>a+m.S[k],0)/have.length}); Object.keys(have[0].V).forEach(k=>{avg.V[k]=have.reduce((a,m)=>a+m.V[k],0)/have.length});
+  const missing=models.map((m,i)=>m?null:L.teams[i].name).filter(Boolean); models=models.map(m=>m||avg);
+  const win=Array.from({length:N},()=>new Array(N).fill(0)), tie=Array.from({length:N},()=>new Array(N).fill(0)), cp=Array.from({length:N},()=>new Array(N).fill(null));
+  for(let a=0;a<N;a++)for(let b=a+1;b<N;b++){
+    const ps=cats.map(c=>{const sd=Math.sqrt(catSd(models[a],c)**2+catSd(models[b],c)**2)||1e-9, z=(catMean(models[a],c)-catMean(models[b],c))/sd; return CATS[c].neg?1-CHQStand.Phi(z):CHQStand.Phi(z)});
+    cp[a][b]=ps; cp[b][a]=ps.map(x=>1-x);
+    const [w,t]=CHQStand.matchup(ps); win[a][b]=w; tie[a][b]=tie[b][a]=t; win[b][a]=1-w-t;
+  }
+  const byCat=S.mode!=='matchup';
+  const strength=models.map((m,i)=>({mean:null,win:byCat?cp[i].reduce((s,ps,j)=>j===i?s:s+ps.reduce((u,x)=>u+x,0)/ps.length,0)/(N-1):win[i].reduce((s,x,j)=>j===i?s:s+x+.5*tie[i][j],0)/(N-1)}));
+  const catRank=models.map((m,i)=>cats.map(c=>1+models.filter((o,j)=>j!==i&&(CATS[c].neg?catMean(o,c)<catMean(m,c):catMean(o,c)>catMean(m,c))).length));
+  CHQStand.render(el,{sport:'nba',title:'📈 Projected standings & power rankings',
+    intro:`Where every team in <b>${esc(L.name)}</b> is likely to finish, from today's record, each roster's rest-of-season projections in your scoring categories, and the weeks left. Each simulated week compares two teams' projected category totals head to head.`,
+    teams:L.teams.map((t,i)=>({name:t.name,me:i===L.my})),rec:S.rec,pf:null,weeks:S.weeks,spots:S.spots,schedule:null,strength,cats:{names:cats,rank:catRank},
+    mat:()=>({win,tie}),catP:byCat?()=>cp:null,gpw:byCat?cats.length:1,mode:S.mode||'cats',modeOpts:[['cats','Each category counts (Yahoo: Head-to-Head - Categories)'],['matchup','Matchup win/loss (Yahoo: Head-to-Head - Most Categories)']],powerLabel:byCat?'Category win % vs avg':'Matchup win % vs avg',powerTip:byCat?'Share of categories he would win against a typical team':'Chance of winning a weekly matchup against a typical team',openEditor:STAND_OPEN||S.rec.every(r=>!r[0]&&!r[1]&&!r[2]),
+    editorHelp:'Enter each team\'s current record (wins-losses-ties) from Yahoo, or paste the standings page. Weeks left is the regular-season weeks still to play, counting this one (Yahoo\'s usual regular season is 18 weeks, with playoffs from week 19).',
+    note:`<div class="note" style="margin-top:12px">${STAND_MSG?'<b>'+esc(STAND_MSG)+'</b> ':''}${missing.length?`No roster loaded for ${missing.map(esc).join(', ')}: ${missing.length>1?'they are':'that team is'} treated as an average team. `:''}How it works: each team's best lineup for your slots is filled by rest-of-season value, starters play about ${GPW} games a week (fewer if hurt), and the weekly spread in each category comes from how streaky that stat is. Your league's schedule isn't read from Yahoo, so each remaining week pairs teams at random; strength of schedule averages out. In "each category counts" scoring every category is its own win or loss in the standings. Trades, drops and injuries after today are not foreseen.</div>`,
+    apply(p){L.stand={rec:p.rec,weeks:p.weeks,spots:p.spots,mode:p.mode||S.mode||'cats'};STAND_OPEN=!!p.opened;STAND_MSG=p.msg||'';persist();renderStand()}});
+  STAND_MSG='';
+}
+
+const RENDER={rank:renderRank,trade:renderTrade,moves:renderMoves,week:renderWeek,stand:renderStand,win:()=>window.renderWinners($('#t-win'),'nba',winOwner),draft:renderDraft,league:renderLeague};
 function show(t){V.tab=t; document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t)); Object.keys(RENDER).forEach(k=>$('#t-'+k).classList.toggle('hide',k!==t)); RENDER[t](); if(location.hash.slice(1)!==t){try{history.replaceState(null,'','#'+t)}catch(e){}} window.scrollTo(0,0);}
 function renderAll(){RENDER[V.tab]()}
 document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));

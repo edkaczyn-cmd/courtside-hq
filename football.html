@@ -104,6 +104,7 @@ a{color:var(--acc2)}
   <button data-t="moves">Buy / Sell &amp; Waivers</button>
   <button data-t="guil" id="nav-guil" class="hide">🪓 Chop Watch</button>
   <button data-t="week">My Week</button>
+  <button data-t="stand">📈 Standings</button>
   <button data-t="win">🏆 League Winners</button>
   <button data-t="draft">Mock Draft</button>
   <button data-t="league">League Setup</button>
@@ -116,6 +117,7 @@ a{color:var(--acc2)}
   <section id="t-moves" class="hide"></section>
   <section id="t-guil" class="hide"></section>
   <section id="t-week" class="hide"></section>
+  <section id="t-stand" class="hide"></section>
   <section id="t-win" class="hide"></section>
   <section id="t-draft" class="hide"></section>
   <section id="t-league" class="hide"></section>
@@ -123,6 +125,7 @@ a{color:var(--acc2)}
 <footer id="foot"></footer>
 <div class="modal" id="modal"><div class="card" id="mcard"></div></div>
 <script src="winners.js?v=10"></script>
+<script src="standings.js?v=3"></script>
 <script>
 "use strict";
 /* ---------- helpers ---------- */
@@ -779,7 +782,71 @@ function winOwner(name){const p=BYKEY[norm(name)];const o=p?OWN[p.id]:null;
   return fullLeague()?{s:'fa',label:'Free agent'}:{s:'unk',label:'Not on loaded rosters'};}
 winOwner.status=()=>({loaded:leagueLoaded(),full:fullLeague(),league:L.name||'your league'});
 winOwner.settings=()=>({type:L.type==='guillotine'?'redraft':(L.type||'redraft'),sf:/SFLEX/.test(String(L.slots))||(String(L.slots).match(/\bQB\b/g)||[]).length>1,rec:(L.scoring||{}).rec,size:L.size});
-const RENDER={rank:renderRank,trade:renderTrade,moves:renderMoves,guil:renderGuil,week:renderWeek,win:()=>window.renderWinners($('#t-win'),'nfl',winOwner),draft:renderDraft,league:renderLeague};
+
+/* ---------- PROJECTED STANDINGS & POWER RANKINGS ----------
+   Each team's best lineup is projected for every week left (byes, matchups and injuries included, from the same weekly
+   projections as My Week), and a team's weekly score is treated as that projection plus a normal spread. For a league
+   synced from Sleeper, the record, points-for and the real remaining schedule come straight from Sleeper; otherwise type
+   or paste the standings and the schedule is drawn at random. The rest of the season is then played out thousands of times. */
+const WK_SD=.19;
+let STAND_OPEN=false, STAND_MSG='', STAND_BUSY=false, STAND_TRIED={};
+const regLast=()=>{const po=playoffWeeks();return (po.length?Math.min(...po):15)-1};
+async function syncStand(){
+  const sy=L.sync; if(!sy||sy.src!=='sleeper'||STAND_BUSY) return false;
+  STAND_BUSY=true; STAND_TRIED[sy.lid]=Date.now(); const active=LEAGUES.active; let ok=false;
+  try{
+    const [g,rosters]=await Promise.all([slp('/league/'+sy.lid),slp('/league/'+sy.lid+'/rosters')]);
+    const st=g.settings||{}, cur=DATA.curWeek, last=st.playoff_week_start>1?st.playoff_week_start-1:regLast(), wks=[]; for(let w=cur;w<=last;w++) wks.push(w);
+    const ms=await Promise.all(wks.map(w=>slp('/league/'+sy.lid+'/matchups/'+w).catch(()=>null)));
+    if(LEAGUES.active!==active||L.sync!==sy) return false;
+    const ix={}; (L.teams||[]).forEach((t,i)=>{if(t.oid) ix[t.oid.slice(1)]=i});
+    const N=L.teams.length, rec=Array.from({length:N},()=>[0,0,0]), pf=new Array(N).fill(0);
+    (Array.isArray(rosters)?rosters:[]).forEach(r=>{const i=ix[r.roster_id]; if(i==null) return; const s=r.settings||{}; rec[i]=[s.wins||0,s.losses||0,s.ties||0]; pf[i]=(s.fpts||0)+(s.fpts_decimal||0)/100});
+    const schedule={}; ms.forEach((m,k)=>{if(!Array.isArray(m)) return; const by={}; m.forEach(x=>{if(x.matchup_id!=null)(by[x.matchup_id]=by[x.matchup_id]||[]).push(ix[x.roster_id])}); const pr=Object.values(by).filter(a=>a.length===2&&a.every(v=>v!=null)); if(pr.length) schedule[k]=pr});
+    L.stand={src:'sleeper',at:Date.now(),rec,pf,weeks:wks.length,spots:+st.playoff_teams||6,median:+st.league_average_match===1,schedule,nSched:Object.keys(schedule).length};
+    ok=true; STAND_MSG='';
+  }catch(e){STAND_MSG='Could not sync standings from Sleeper: '+netMsg(e)}
+  finally{STAND_BUSY=false; if(ok&&LEAGUES.active===active) persist();}
+  return ok;
+}
+function standTeams(){return (L.teams||[]).map((t,i)=>({t,i})).filter(x=>!x.t.out)}
+function renderStand(){
+  const el=$('#t-stand');
+  if(isGuil()){el.innerHTML='<div class="card"><h2>Projected Standings</h2><div class="empty">Guillotine leagues have no standings. Use Chop Watch instead.</div></div>';return}
+  if(!leagueLoaded()){el.innerHTML='<div class="card"><h2>Projected Standings &amp; Power Rankings</h2><div class="empty">Load at least two teams\' rosters in League Setup first (or sync the league from Sleeper). This tab compares every roster in your league.</div></div>';return}
+  const linked=L.sync&&L.sync.src==='sleeper', S0=L.stand;
+  if(linked&&!STAND_BUSY&&(!S0||S0.src!=='sleeper'||Date.now()-(S0.at||0)>10*60e3)&&Date.now()-(STAND_TRIED[L.sync.lid]||0)>60e3){
+    syncStand().then(()=>{if(TAB==='stand')renderStand()}); if(!S0||S0.src!=='sleeper'){el.innerHTML='<div class="card"><div class="empty">Reading standings and the schedule from Sleeper…</div></div>';return}
+  }
+  const T=standTeams(), N=T.length, cur=DATA.curWeek, last=Math.min(regLast(),+L.lastWeek||17);
+  const defW=Math.max(0,last-cur+1), S=Object.assign({rec:[],pf:[],weeks:defW,spots:Math.min(6,Math.ceil(N/2))},S0||{});
+  const rec=T.map(x=>(S.rec[x.i]||[0,0,0]).slice()), pf=T.map(x=>(S.pf&&S.pf[x.i])||0), weeks=Math.min(S.weeks,Math.max(0,(+L.lastWeek||17)-cur+1));
+  // projected score for each team in each remaining week
+  const mu=T.map(x=>{const ids=x.t.ids||[]; return Array.from({length:weeks},(_,k)=>ids.length?bestLineup(ids,cur+k).total:null)});
+  const have=mu.filter(r=>r.every(v=>v!=null));
+  if(have.length<2){el.innerHTML='<div class="card"><div class="empty">Not enough rostered players with projections to compare teams.</div></div>';return}
+  const avgW=Array.from({length:weeks},(_,k)=>have.reduce((a,r)=>a+r[k],0)/have.length), missing=T.filter((x,i)=>mu[i].some(v=>v==null)).map(x=>x.t.name);
+  const M=mu.map(r=>r.map((v,k)=>v==null?avgW[k]:v));
+  const mats=Array.from({length:weeks},(_,k)=>{const win=Array.from({length:N},()=>new Array(N).fill(0)), tie=win.map(r=>r.slice());
+    for(let a=0;a<N;a++)for(let b=0;b<N;b++){ if(a===b) continue; const sa=WK_SD*M[a][k], sb=WK_SD*M[b][k], sd=Math.sqrt(sa*sa+sb*sb)||1e-9; win[a][b]=CHQStand.Phi((M[a][k]-M[b][k])/sd); }
+    return {win,tie}});
+  const strength=T.map((x,a)=>({mean:weeks?M[a].reduce((s,v)=>s+v,0)/weeks:0,win:weeks?mats.reduce((s,m)=>s+m.win[a].reduce((u,v,b)=>b===a?u:u+v,0)/(N-1),0)/weeks:.5}));
+  // the schedule is in terms of positions in L.teams: re-index to the teams standing here
+  const pos={}; T.forEach((x,k)=>{pos[x.i]=k});
+  let schedule=null; if(S.src==='sleeper'&&S.schedule){schedule={}; Object.entries(S.schedule).forEach(([k,prs])=>{const q=prs.filter(p=>pos[p[0]]!=null&&pos[p[1]]!=null).map(p=>[pos[p[0]],pos[p[1]]]); if(q.length) schedule[k]=q})}
+  const apply=p=>{L.stand={src:'manual',at:Date.now(),rec:Array.from({length:L.teams.length},(_,i)=>(pos[i]!=null?p.rec[pos[i]]:[0,0,0])),pf:Array.from({length:L.teams.length},(_,i)=>(pos[i]!=null?p.pf[pos[i]]:0)),weeks:p.weeks,spots:p.spots};STAND_OPEN=!!p.opened;STAND_MSG=p.msg||'';persist();renderStand()};
+  const sched=schedule&&S.nSched===weeks?'the real remaining schedule from Sleeper':schedule?'the real schedule for the weeks Sleeper has published and random pairings for the rest':'random weekly pairings (the real schedule is only read for Sleeper leagues)';
+  CHQStand.render(el,{sport:'nfl',title:'📈 Projected standings & power rankings',
+    intro:`Where every team in <b>${esc(L.name)}</b> is likely to finish, from today's record, every roster's projected lineup for each week left (byes, matchups and injuries included) and ${sched}.`,
+    teams:T.map(x=>({name:x.t.name,me:x.i===L.my})),rec,pf,usePF:true,median:!!S.median,weeks,spots:Math.min(S.spots,N),schedule,strength,mat:k=>mats[k],pfRem:M.map(r=>r.reduce((s,v)=>s+v,0)),cats:null,
+    src:S.src==='sleeper'?'synced from Sleeper '+ago(S.at):'entered by hand',openEditor:STAND_OPEN||(!S0&&!linked),
+    sync:linked?()=>{STAND_TRIED[L.sync.lid]=0;L.stand=null;renderStand()}:null,
+    editorHelp:linked?'Sleeper fills these in on its own and keeps them current. Edit them only to override; a hand edit stops the schedule from being read until you re-sync.':'Enter each team\'s record and points for (or paste the standings page). Weeks left is the regular-season weeks still to play, counting this one. For a league that is not on Sleeper the schedule is drawn at random each week.',
+    note:`<div class="note" style="margin-top:12px">${STAND_MSG?'<b>'+esc(STAND_MSG)+'</b> ':''}${missing.length?`No roster loaded for ${missing.map(esc).join(', ')}: ${missing.length>1?'they are':'that team is'} treated as an average team. `:''}Ties in the standings go to points for. ${S.median?'This league also scores every team against the weekly median, so each week is worth two games. ':''}A team's weekly score is its projected lineup plus a spread of about ${Math.round(WK_SD*100)}% (injuries, matchups and plain luck). Trades, waivers and injuries after today are not foreseen, so check back as rosters change.</div>`,apply});
+  STAND_MSG='';
+}
+
+const RENDER={rank:renderRank,trade:renderTrade,moves:renderMoves,guil:renderGuil,week:renderWeek,stand:renderStand,win:()=>window.renderWinners($('#t-win'),'nfl',winOwner),draft:renderDraft,league:renderLeague};
 let TAB='rank';
 function show(t){if(t==='guil'&&!isGuil())t='rank';$('#nav-guil').classList.toggle('hide',!isGuil());TAB=t;document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));Object.keys(RENDER).forEach(k=>$('#t-'+k).classList.toggle('hide',k!==t));RENDER[t]();try{history.replaceState(null,'','#'+t)}catch(e){}window.scrollTo(0,0)}
 function renderAll(){RENDER[TAB]()}
