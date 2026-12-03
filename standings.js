@@ -38,6 +38,7 @@
     const base = o.teams.map(t => (t.w || 0) + .5 * (t.t || 0)), pf0 = o.teams.map(t => t.pf || 0), pfr = o.pfRem || null;
     const mats = []; for (let w = 0; w < W; w++) mats.push(o.mat(w));
     // leagues that also score every team against the weekly median (Sleeper's "median game"): one extra game a week, won about as often as the team beats a typical opponent
+    const cps = o.catP ? Array.from({ length: W }, (_, w) => o.catP(w)) : null;     // each category is its own win or loss (Yahoo's "Head-to-Head - Categories")
     const medP = o.median ? mats.map(M => M.win.map((row, a) => row.reduce((u, v, b) => b === a ? u : u + v + .5 * M.tie[a][b], 0) / Math.max(1, N - 1))) : null;
     const pos = Array.from({ length: N }, () => new Array(N).fill(0)), po = new Array(N).fill(0), sumW = new Array(N).fill(0), sumR = new Array(N).fill(0), sumW2 = new Array(N).fill(0);
     const idx = [...Array(N).keys()], randn = () => { let u = 0; for (let i = 0; i < 6; i++) u += rnd(); return (u - 3) * 1.4142; };
@@ -49,7 +50,9 @@
         const M = mats[w];
         if (medP) for (let a = 0; a < N; a++) wins[a] += rnd() < medP[w][a] ? 1 : 0;
         for (let k = 0; k < pairs.length; k++) {
-          const a = pairs[k][0], b = pairs[k][1], pw = M.win[a][b], pt = M.tie[a][b], r = rnd();
+          const a = pairs[k][0], b = pairs[k][1];
+          if (cps) { const ps = cps[w][a][b]; for (let c = 0; c < ps.length; c++) { if (rnd() < ps[c]) wins[a] += 1; else wins[b] += 1; } continue; }
+          const pw = M.win[a][b], pt = M.tie[a][b], r = rnd();
           if (r < pw) wins[a] += 1; else if (r < pw + pt) { wins[a] += .5; wins[b] += .5; } else wins[b] += 1;
         }
       }
@@ -101,11 +104,11 @@
     cssOnce();
     const teams = ctx.teams, N = teams.length;
     if (N < 2) { el.innerHTML = '<div class="card"><div class="empty">Add at least two teams with rosters in League Setup first.</div></div>'; return; }
-    const sim = simulate({ teams: ctx.rec.map((r, i) => ({ w: r[0], l: r[1], t: r[2], pf: ctx.pf ? ctx.pf[i] : 0 })), weeks: ctx.weeks, mat: ctx.mat, schedule: ctx.schedule, spots: ctx.spots, pfRem: ctx.pfRem, median: ctx.median });
+    const sim = simulate({ teams: ctx.rec.map((r, i) => ({ w: r[0], l: r[1], t: r[2], pf: ctx.pf ? ctx.pf[i] : 0 })), weeks: ctx.weeks, mat: ctx.mat, schedule: ctx.schedule, spots: ctx.spots, pfRem: ctx.pfRem, median: ctx.median, catP: ctx.catP });
     const R = sim.rows, me = Math.max(0, teams.findIndex(t => t.me)), mr = R[me];
     const pw = ctx.strength.map(s => s.win), pOrder = ctx.strength.map((s, i) => i).sort((a, b) => pw[b] - pw[a]), pRank = []; pOrder.forEach((t, k) => { pRank[t] = k + 1; });
     const rec = i => ctx.rec[i][0] + '-' + ctx.rec[i][1] + (ctx.rec[i][2] ? '-' + ctx.rec[i][2] : '');
-    const projRec = r => { const g = ctx.rec[r.i][0] + ctx.rec[r.i][1] + ctx.rec[r.i][2] + ctx.weeks * (ctx.median ? 2 : 1), w = r.ew; return f1(w) + '-' + f1(Math.max(0, g - w)); };
+    const projRec = r => { const g = ctx.rec[r.i][0] + ctx.rec[r.i][1] + ctx.rec[r.i][2] + ctx.weeks * (ctx.gpw || (ctx.median ? 2 : 1)), w = r.ew; return f1(w) + '-' + f1(Math.max(0, g - w)); };
     const maxP = Math.max(...R.map(r => Math.max(...r.pos)), .01);
     const strip = r => `<span class="fd">${r.pos.map((p, k) => `<i class="${k === sim.spots ? 'cut' : ''}" style="opacity:${(.08 + .92 * p / maxP).toFixed(2)}" title="Finishes ${ord(k + 1)}: ${pc(p)}"></i>`).join('')}</span>`;
     const byProj = R.slice().sort((a, b) => a.proj - b.proj), maxW = Math.max(...pw), minW = Math.min(...pw);
@@ -120,7 +123,7 @@
     }).join('');
     const ed = ctx.editable !== false ? `<details class="card" ${ctx.openEditor ? 'open' : ''} style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">Standings, schedule length and playoff spots ${ctx.src ? `<span class="meta">${esc(ctx.src)}</span>` : ''}</summary>
       <p class="sub" style="margin:8px 0">${ctx.editorHelp || ''}</p>
-      <div class="bar"><label>Regular-season weeks left<input type="number" id="st-weeks" class="sti" min="0" max="30" value="${ctx.weeks}"></label><label>Playoff teams<input type="number" id="st-spots" class="sti" min="1" max="${N}" value="${ctx.spots}"></label></div>
+      <div class="bar">${ctx.modeOpts ? `<label>Scoring<select id="st-mode">${ctx.modeOpts.map(o => `<option value="${esc(o[0])}" ${o[0] === ctx.mode ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>` : ''}<label>Regular-season weeks left<input type="number" id="st-weeks" class="sti" min="0" max="30" value="${ctx.weeks}"></label><label>Playoff teams<input type="number" id="st-spots" class="sti" min="1" max="${N}" value="${ctx.spots}"></label></div>
       <div class="tw" style="max-width:560px"><table><thead><tr><th class="l">Team</th><th>W</th><th>L</th><th>T</th>${ctx.pf ? '<th>Points for</th>' : ''}</tr></thead><tbody>${teams.map((t, i) => `<tr><td class="l">${esc(t.name)}</td><td><input class="sti" type="number" min="0" data-r="${i}:0" value="${ctx.rec[i][0]}"></td><td><input class="sti" type="number" min="0" data-r="${i}:1" value="${ctx.rec[i][1]}"></td><td><input class="sti" type="number" min="0" data-r="${i}:2" value="${ctx.rec[i][2]}"></td>${ctx.pf ? `<td><input class="sti" style="width:78px" type="number" min="0" step="0.1" data-pf="${i}" value="${ctx.pf[i]}"></td>` : ''}</tr>`).join('')}</tbody></table></div>
       <div style="margin-top:10px"><textarea id="st-paste" placeholder="Or paste your league's standings page here (select all, copy, paste). Team names have to match the names in League Setup." style="min-height:70px"></textarea></div>
       <div style="margin-top:8px"><button class="btn pri" id="st-go">Update projections</button> <button class="btn" id="st-parse">Read standings from paste</button> ${ctx.sync ? '<button class="btn" id="st-sync">Re-sync from Sleeper</button>' : ''} <span class="meta" id="st-msg"></span></div></details>` : '';
@@ -129,14 +132,14 @@
       <h3>Projected final standings</h3><div class="tw"><table><thead><tr><th class="l">Proj.</th><th class="l">Team</th><th>Record</th>${ctx.usePF ? '<th>Points for</th>' : ''}<th title="Expected final record: today's record plus the expected result of every game left">Proj. record</th><th title="Share of simulated seasons that finish in the playoff spots">Playoffs</th><th>Finish 1st</th><th title="Average finishing position across the simulations">Avg finish</th><th class="l" title="Chance of each finishing position, 1st on the left. The gap marks the playoff cut line.">Finish odds (1st → last)</th></tr></thead><tbody>${standRows}</tbody></table></div>
       ${ctx.note || ''}${ed}</div>
       <div class="card"><h3>Power rankings</h3><p class="sub">Roster strength alone, ignoring record: how often each team would win a ${ctx.sport === 'nba' ? 'weekly matchup' : 'week'} against a typical opponent over the rest of the season, from every team's current roster. The arrow shows who is ahead of (▲) or behind (▼) where their roster says they should be.</p>
-      <div class="tw"><table><thead><tr><th class="l">Power</th><th class="l">Team</th><th>Win % vs avg</th>${ctx.strength[0].mean != null ? '<th>Proj. pts / wk</th>' : ''}<th>Proj. finish</th><th title="Projected finish compared with where roster strength alone would put them">Finish vs roster</th>${hasCats ? ctx.cats.names.map(c => `<th title="Rank among the teams in this category, 1 = best">${esc(c)}</th>`).join('') : ''}</tr></thead><tbody>${powRows}</tbody></table></div></div></div>`;
+      <div class="tw"><table><thead><tr><th class="l">Power</th><th class="l">Team</th><th title="${ctx.powerTip || 'Chance of beating a typical opponent'}">${ctx.powerLabel || 'Win % vs avg'}</th>${ctx.strength[0].mean != null ? '<th>Proj. pts / wk</th>' : ''}<th>Proj. finish</th><th title="Projected finish compared with where roster strength alone would put them">Finish vs roster</th>${hasCats ? ctx.cats.names.map(c => `<th title="Rank among the teams in this category, 1 = best">${esc(c)}</th>`).join('') : ''}</tr></thead><tbody>${powRows}</tbody></table></div></div></div>`;
 
     const q = s => el.querySelector(s), msg = t => { const m = q('#st-msg'); if (m) m.textContent = t; };
     const read = () => {
       const rec = ctx.rec.map(r => r.slice()), pf = ctx.pf ? ctx.pf.slice() : null;
       el.querySelectorAll('[data-r]').forEach(inp => { const [i, k] = inp.dataset.r.split(':').map(Number); rec[i][k] = Math.max(0, Math.round(+inp.value || 0)); });
       el.querySelectorAll('[data-pf]').forEach(inp => { pf[+inp.dataset.pf] = Math.max(0, +inp.value || 0); });
-      return { rec, pf, weeks: Math.max(0, Math.round(+q('#st-weeks').value || 0)), spots: Math.max(1, Math.min(N, Math.round(+q('#st-spots').value || ctx.spots))) };
+      return { mode: q('#st-mode') ? q('#st-mode').value : undefined, rec, pf, weeks: Math.max(0, Math.round(+q('#st-weeks').value || 0)), spots: Math.max(1, Math.min(N, Math.round(+q('#st-spots').value || ctx.spots))) };
     };
     if (q('#st-go')) q('#st-go').onclick = () => ctx.apply(read());
     if (q('#st-parse')) q('#st-parse').onclick = () => {
