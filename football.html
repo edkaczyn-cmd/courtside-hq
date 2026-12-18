@@ -185,6 +185,7 @@ function build(){
     const p={i,id:r.id,n:r.n,pos:r.pos,t:r.t,st:r.st,sd:r.sd,inj:r.inj||null,exp:r.exp,age:r.age,key:norm(r.n),sl:r.sl||null};
     p.games=(r.g||[]).map(rowObj);
     p.base=r.b?Object.fromEntries(BF.map((f,j)=>[f==='g'?'g':K[j-1],r.b[j]])):null;
+    p.ep=r.ep&&r.ep[0]>=2?{g:r.ep[0],x:lineObj(r.ep.slice(1))}:null;   // expected stats per game, last 5 games (ffverse)
     p.pj={}; Object.entries(r.pj||{}).forEach(([w,src])=>{p.pj[w]={};Object.entries(src).forEach(([k,line])=>p.pj[w][k]=lineObj(line))});
     return p;
   });
@@ -198,15 +199,24 @@ function consOf(p,w){const s=p.pj[w]; if(!s) return null; const v={}; Object.key
 function playedOf(p,w){ // the player's team has already played this week: use what actually happened
   const row=p.games.find(g=>g.wk===w), fin=((DATA.sched[p.t]||{}).fin||[]).includes(w)&&teamStats(p.t,w);
   if(!row&&!fin) return null; return {opp:row?(oppOf(p.t,w)||row.opp):oppOf(p.t,w),pts:row?pts(row,p.pos):0,dnp:!row};}
+let COVER={}, TW=null;
+function missedRecent(p){ // team games since his last appearance
+  if(!TW){TW={}; P.forEach(q=>q.games.forEach(g=>{(TW[q.t]=TW[q.t]||new Set()).add(g.wk)}));}
+  const last=p.games.length?p.games[p.games.length-1].wk:0; let n=0; (TW[p.t]||new Set()).forEach(w=>{if(w>last)n++}); return n;}
 let TS=null; function teamStats(t,w){ if(!TS){TS={}; P.forEach(q=>q.games.forEach(g=>TS[q.t+'|'+g.wk]=1));} return !!TS[t+'|'+w]; } // box scores loaded for that team's game
 const PHI=z=>{const t=1/(1+.2316419*Math.abs(z)),d=.3989423*Math.exp(-z*z/2),q=d*t*(.3193815+t*(-.3565638+t*(1.781478+t*(-1.821256+t*1.330274))));return z>0?1-q:q};
 const wkSD=x=>.45*Math.max(0,x)+2.5; // typical weekly spread of a fantasy score around its projection
 function oppOf(t,w){const o=(DATA.sched[t]||{}).opp||{};return o[w]||null}
 function projWeek(p,w,cur){ // blended projection for a week, before any result is known
       const opp=oppOf(p.t,w); if(!opp) return null;
-      const m=((DATA.dvp[opp.replace('@','')]||{})[p.pos])||1; let a=availability(p,w); const mod=p.mppg*m*a, c=consOf(p,w);
+      const m=((DATA.dvp[opp.replace('@','')]||{})[p.pos])||1; let a=availability(p,w); const c=consOf(p,w);
+      if(!c&&COVER[w]){ // neither outside source projects him this week: they expect him not to play, or barely
+        const gone=missedRecent(p)>=2; if(p.pos!=='K'||gone) a*=gone?.1:.6; }
+      const fresh=p.inj&&p.inj.wk===cur&&w===cur, o=L.ovr[p.id], yours=o!=null&&o!=='';
+      if(c&&!yours&&(p.st==='DEV'||p.st==='INA')&&c.v>=3&&!(fresh&&/out/i.test(p.inj.s))) a=.8; // roster status lags a call-up; the sources project him to play
+      const mod=p.mppg*m*a;
       let v=mod;
-      if(c){ const o=L.ovr[p.id], mine=(o!=null&&o!=='')||p.st!=='ACT', fresh=p.inj&&p.inj.wk===cur&&w===cur;
+      if(c){ const mine=yours||p.st==='RES'||p.st==='SUS';
         const ia=mine?a:fresh&&/out/i.test(p.inj.s)?0:fresh&&/quest|doubt/i.test(p.inj.s)?a:1;   // sources already price in who's out; Q/D and your own settings still discount
         if(c.v<.05&&ia>0) a=Math.min(a,.1); // the sources expect him not to play
         // both outside sources well away from the model, the same way: a role change (teammate hurt, new starter) the usage model can't see yet
@@ -216,9 +226,13 @@ function projWeek(p,w,cur){ // blended projection for a week, before any result 
       return {w,opp,m,a,pts:v,mod,con:c};}
 
 function compute(){
+  COVER={}; P.forEach(p=>Object.keys(p.pj).forEach(w=>COVER[w]=(COVER[w]||0)+1)); Object.keys(COVER).forEach(w=>COVER[w]=COVER[w]>=200);
   const cur=DATA.curWeek, last=+L.lastWeek||17, POW=playoffWeeks();
   P.forEach(p=>{
-    p.E=project(p); p.mppg=pts(p.E,p.pos);
+    p.E=project(p); p.uppg=pts(p.E,p.pos);
+    // own model = usage-and-efficiency projection blended with expected points (what his recent opportunities are worth for an average player)
+    p.eppg=p.ep&&p.pos!=='K'?pts(p.ep.x,p.pos):null; const we=p.eppg==null?0:Math.min(.5,.1*p.ep.g);
+    p.mppg=(1-we)*p.uppg+we*(p.eppg==null?0:p.eppg);
     p.sppg=p.games.length?p.games.reduce((s,g)=>s+pts(g,p.pos),0)/p.games.length:null;
     const l4=p.games.slice(-4); p.l4=l4.length?l4.reduce((s,g)=>s+pts(g,p.pos),0)/l4.length:null;
     p.wk=[]; for(let w=cur;w<=last;w++){

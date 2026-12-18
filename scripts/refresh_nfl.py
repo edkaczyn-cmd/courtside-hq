@@ -248,6 +248,31 @@ def norm_name(n):
     return " ".join(w for w in n.split() if w not in ("jr", "sr", "ii", "iii", "iv", "v"))
 
 
+EP_URL = "https://github.com/ffverse/ffopportunity/releases/download/latest-data/ep_weekly_{season}.csv"
+# expected stats from nflverse/ffverse expected-points models: what an average player would produce on these exact
+# opportunities (targets, carries, depth, field position). Order matches FIELDS.
+EP_COLS = {"attempts": "pass_attempt", "completions": "pass_completions_exp", "passing_yards": "pass_yards_gained_exp",
+           "passing_tds": "pass_touchdown_exp", "passing_interceptions": "pass_interception_exp", "carries": "rush_attempt",
+           "rushing_yards": "rush_yards_gained_exp", "rushing_tds": "rush_touchdown_exp", "targets": "rec_attempt",
+           "receptions": "receptions_exp", "receiving_yards": "rec_yards_gained_exp", "receiving_tds": "rec_touchdown_exp"}
+
+
+def expected_points():
+    """gsis id -> [games, FIELDS averages] over each player's last 5 games, from ffopportunity's weekly expected stats."""
+    try:
+        ep = csv(EP_URL.format(season=SEASON))
+    except Exception as e:  # noqa: BLE001
+        log("WARN expected points unavailable:", e)
+        return {}
+    out = {}
+    for pid, grp in ep.sort_values("week").groupby("player_id"):
+        g = grp.tail(5)
+        line = [round(float(g[EP_COLS[f]].fillna(0).mean()), 2) if f in EP_COLS else 0.0 for f in FIELDS]
+        out[pid] = [len(g)] + line
+    log("expected points for", len(out), "players through week", int(ep.week.max()))
+    return out
+
+
 def main():
     xids = platform_ids()
     wk = stat_cols(csv(f"{REL}/stats_player/stats_player_week_{SEASON}.csv"))
@@ -362,6 +387,10 @@ def main():
         rec.update(xids.get(pid, {}))
         players.append(rec)
     log("players", len(players))
+    eps = expected_points()
+    for rec in players:
+        if rec["id"] in eps:
+            rec["ep"] = eps[rec["id"]]
 
     # ---- consensus weekly projections + today's injury designations (Rotowire via Sleeper, ESPN)
     try:
@@ -381,7 +410,7 @@ def main():
 
     data = dict(updated=NOW.isoformat(timespec="seconds"), season=SEASON, curWeek=cur_week,
                 fields=["wk", "opp"] + FIELDS + ["snap"], bfields=["g"] + FIELDS, sched=sched, dvp=dvp,
-                players=players, sources=["nflverse (stats, rosters, injuries, snaps, schedule)"] + srcs + ["Google News (headlines)"])
+                players=players, sources=["nflverse (stats, rosters, injuries, snaps, schedule)"] + (["ffverse expected points"] if eps else []) + srcs + ["Google News (headlines)"])
     try:
         data["news"] = headlines()
     except Exception as e:  # noqa: BLE001
