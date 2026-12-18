@@ -196,20 +196,14 @@ const lineObj=line=>Object.fromEntries(K.map((k,i)=>[k,line[i]||0]));
 const SRC={r:'Rotowire',e:'ESPN'}, W_CONS=.75;   // weight on the outside consensus vs. the page's own usage model
 function consOf(p,w){const s=p.pj[w]; if(!s) return null; const v={}; Object.keys(s).forEach(k=>v[k]=pts(s[k],p.pos)); const ks=Object.keys(v); if(!ks.length) return null; return {v:ks.reduce((a,k)=>a+v[k],0)/ks.length,by:v};}
 function playedOf(p,w){ // the player's team has already played this week: use what actually happened
-  const row=p.games.find(g=>g.wk===w), fin=((DATA.sched[p.t]||{}).fin||[]).includes(w);
+  const row=p.games.find(g=>g.wk===w), fin=((DATA.sched[p.t]||{}).fin||[]).includes(w)&&teamStats(p.t,w);
   if(!row&&!fin) return null; return {opp:row?(oppOf(p.t,w)||row.opp):oppOf(p.t,w),pts:row?pts(row,p.pos):0,dnp:!row};}
+let TS=null; function teamStats(t,w){ if(!TS){TS={}; P.forEach(q=>q.games.forEach(g=>TS[q.t+'|'+g.wk]=1));} return !!TS[t+'|'+w]; } // box scores loaded for that team's game
 const PHI=z=>{const t=1/(1+.2316419*Math.abs(z)),d=.3989423*Math.exp(-z*z/2),q=d*t*(.3193815+t*(-.3565638+t*(1.781478+t*(-1.821256+t*1.330274))));return z>0?1-q:q};
 const wkSD=x=>.45*Math.max(0,x)+2.5; // typical weekly spread of a fantasy score around its projection
 function oppOf(t,w){const o=(DATA.sched[t]||{}).opp||{};return o[w]||null}
-function compute(){
-  const cur=DATA.curWeek, last=+L.lastWeek||17, POW=playoffWeeks();
-  P.forEach(p=>{
-    p.E=project(p); p.mppg=pts(p.E,p.pos);
-    p.sppg=p.games.length?p.games.reduce((s,g)=>s+pts(g,p.pos),0)/p.games.length:null;
-    const l4=p.games.slice(-4); p.l4=l4.length?l4.reduce((s,g)=>s+pts(g,p.pos),0)/l4.length:null;
-    p.wk=[]; for(let w=cur;w<=last;w++){
-      const pl=playedOf(p,w); if(pl){p.wk.push({w,opp:pl.opp,m:1,a:pl.dnp?0:1,pts:pl.pts,played:true,dnp:pl.dnp});continue}
-      const opp=oppOf(p.t,w); if(!opp){p.wk.push({w,opp:null,m:0,a:0,pts:0});continue}
+function projWeek(p,w,cur){ // blended projection for a week, before any result is known
+      const opp=oppOf(p.t,w); if(!opp) return null;
       const m=((DATA.dvp[opp.replace('@','')]||{})[p.pos])||1; let a=availability(p,w); const mod=p.mppg*m*a, c=consOf(p,w);
       let v=mod;
       if(c){ const o=L.ovr[p.id], mine=(o!=null&&o!=='')||p.st!=='ACT', fresh=p.inj&&p.inj.wk===cur&&w===cur;
@@ -219,7 +213,17 @@ function compute(){
         const vals=Object.values(c.by), shift=vals.length>=2&&mod>0&&(vals.every(v=>v>mod*1.35)||vals.every(v=>v<mod*.65));
         const wc=shift?.9:vals.length>=2?W_CONS:.6;
         v=wc*c.v*ia+(1-wc)*mod*(c.v<.05?.1:1);}
-      p.wk.push({w,opp,m,a,pts:v,mod,con:c});}
+      return {w,opp,m,a,pts:v,mod,con:c};}
+
+function compute(){
+  const cur=DATA.curWeek, last=+L.lastWeek||17, POW=playoffWeeks();
+  P.forEach(p=>{
+    p.E=project(p); p.mppg=pts(p.E,p.pos);
+    p.sppg=p.games.length?p.games.reduce((s,g)=>s+pts(g,p.pos),0)/p.games.length:null;
+    const l4=p.games.slice(-4); p.l4=l4.length?l4.reduce((s,g)=>s+pts(g,p.pos),0)/l4.length:null;
+    p.wk=[]; for(let w=cur;w<=last;w++){
+      const pl=playedOf(p,w); if(pl){const pre=projWeek(p,w,cur); p.wk.push({w,opp:pl.opp,m:1,a:pl.dnp?0:1,pts:pl.pts,pre:pre?pre.pts:0,played:true,dnp:pl.dnp});continue}
+      const pw=projWeek(p,w,cur); p.wk.push(pw||{w,opp:null,m:0,a:0,pts:0});}
     const fw=p.wk.filter(x=>x.opp&&!x.played&&x.a>0); p.ppg=fw.length?fw.reduce((s,x)=>s+x.pts,0)/fw.reduce((s,x)=>s+x.a,0):p.mppg;
     p.ros=p.wk.reduce((s,x)=>s+x.pts,0); p.gl=p.wk.reduce((s,x)=>s+x.a,0);
     p.po=p.wk.filter(x=>POW.includes(x.w)).reduce((s,x)=>s+x.pts,0);
@@ -258,11 +262,11 @@ function isAvailable(p){ if(!p.on||OWN[p.id]!=null) return false; if(fullLeague(
 /* ---------- lineup simulation ---------- */
 function bestLineup(ids,w){
   const slots=parseSlots(), byPos={QB:[],RB:[],WR:[],TE:[],K:[]};
-  ids.forEach(id=>{const p=BYID[id]; if(!p) return; const x=p.wk.find(k=>k.w===w); byPos[p.pos].push({p,pts:x?x.pts:0})});
-  [...POS,'K'].forEach(k=>byPos[k].sort((a,b)=>b.pts-a.pts));
+  ids.forEach(id=>{const p=BYID[id]; if(!p) return; const x=p.wk.find(k=>k.w===w); byPos[p.pos].push({p,pts:x?x.pts:0,sel:x?(x.played?x.pre:x.pts):0})});   // a finished game can't be started after the fact: pick on the pre-game projection
+  [...POS,'K'].forEach(k=>byPos[k].sort((a,b)=>b.sel-a.sel));
   let total=0; const used=new Set(), lineup=[];
   [...POS,'K'].forEach(pos=>{for(let i=0;i<(slots[pos]||0);i++){const c=byPos[pos].find(x=>!used.has(x.p.id)); if(c){used.add(c.p.id);total+=c.pts;lineup.push([pos,c])}}});
-  const rest=k=>[].concat(...k.map(pos=>byPos[pos])).filter(x=>!used.has(x.p.id)).sort((a,b)=>b.pts-a.pts);
+  const rest=k=>[].concat(...k.map(pos=>byPos[pos])).filter(x=>!used.has(x.p.id)).sort((a,b)=>b.sel-a.sel);
   for(let i=0;i<(slots.FLEX||0);i++){const c=rest(['RB','WR','TE'])[0]; if(c){used.add(c.p.id);total+=c.pts;lineup.push(['FLEX',c])}}
   for(let i=0;i<(slots.SFLEX||0);i++){const c=rest(POS)[0]; if(c){used.add(c.p.id);total+=c.pts;lineup.push(['SFLEX',c])}}
   return {total,lineup};
@@ -710,7 +714,7 @@ function renderWeek(){
   wireCmp(w);
 }
 function cmpCard(w){ const tier=weekTiers(w), xs=CMP.map(id=>BYID[id]).filter(Boolean).map(p=>({p,x:p.wk.find(k=>k.w===w)||{pts:0}})).sort((a,b)=>b.x.pts-a.x.pts);
-  const top=xs[0]; const pr=o=>top&&o!==top?PHI((top.x.pts-o.x.pts)/Math.hypot(wkSD(top.x.pts),wkSD(o.x.pts))):null;
+  const top=xs[0], sdx=x=>x.played?0:wkSD(x.pts); const pr=o=>{if(!top||o===top) return null; const sd=Math.hypot(sdx(top.x),sdx(o.x)); return sd?PHI((top.x.pts-o.x.pts)/sd):1;};
   return `<div class="card"><h3>Who should I start?</h3><p class="sub">Add two to four players (any team) to compare them for Week ${w}.</p>
    <div class="picker" id="cmp-s" style="max-width:340px"><input type="search" placeholder="Add a player…" style="width:100%" autocomplete="off"><div class="dd hide"></div></div>
    ${xs.length?`<div class="tw" style="margin-top:10px"><table><thead><tr><th class="l">Player</th><th class="l">Opp</th><th class="l">Sources</th><th>Proj</th><th>Floor–ceiling</th><th class="l">Tier</th><th class="l"></th></tr></thead><tbody>${xs.map((o,i)=>{const t=tier(o.p),x=o.x;return `<tr><td class="l">${i===0&&xs.length>1?'✅ ':''}${pname(o.p)}</td><td class="l">${x.opp?esc(x.opp):'BYE'}</td><td class="l meta" style="margin:0">${x.opp?srcTxt(x):''}</td><td class="val">${f1(x.pts)}</td><td>${x.played?'–':f1(Math.max(0,x.pts-.84*wkSD(x.pts)))+'–'+f1(x.pts+.84*wkSD(x.pts))}</td><td class="l">${x.opp&&!x.played?tierChip(t):''}</td><td class="l"><span class="chip x" data-rm="${o.p.id}">${pr(o)!=null?'beaten '+Math.round(pr(o)*100)+'% of the time':'remove'}</span></td></tr>`}).join('')}</tbody></table></div>${xs.length>1?`<p class="why"><b>Start ${esc(top.p.n)}.</b> ${(()=>{const p2=pr(xs[1]);return p2<.57?'It\'s close: '+esc(top.p.n)+' wins it only '+Math.round(p2*100)+'% of the time.':'He outscores '+esc(xs[1].p.n)+' about '+Math.round(p2*100)+'% of the time.'})()}</p>`:''}`:''}</div>`;}
@@ -726,7 +730,7 @@ async function liveProj(){
     const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);
     const j=await fetch(`https://api.sleeper.app/projections/nfl/${DATA.season}/${w}?season_type=regular&position[]=QB&position[]=RB&position[]=WR&position[]=TE&position[]=K`,{signal:c.signal,cache:'no-store'}).then(r=>{if(!r.ok)throw 0;return r.json()}); clearTimeout(t);
     let n=0; j.forEach(e=>{const p=BYSL[String(e.player_id)]; if(!p) return; const st=e.stats||{}, pl=e.player||{};
-      if('pts_ppr' in st||'pts_half_ppr' in st){ p.pj[w]=p.pj[w]||{}; p.pj[w].r=Object.fromEntries(K.map(k=>[k,SLPK[k].reduce((a,x)=>a+(+st[x]||0),0)])); n++; }
+      if('pts_ppr' in st||'pts_half_ppr' in st){ p.pj[w]=p.pj[w]||{}; const o=Object.fromEntries(K.map(k=>[k,SLPK[k].reduce((a,x)=>a+(+st[x]||0),0)])); if(+st.fgm>0){o.fg03=Math.max(0,st.fgm-o.fg4-o.fg5);o.fgx=Math.max(0,(+st.fga||0)-st.fgm);} p.pj[w].r=o; n++; }
       const s=INJW[String(pl.injury_status||'').toUpperCase()]; if(s) p.inj={s,wk:w,body:pl.injury_body_part||''}; else if(p.inj&&p.inj.wk<=w&&p.st==='ACT') p.inj=null; });
     if(n>100){LIVE.at=Date.now(); compute(); renderAll();}
   }catch(e){}
@@ -776,7 +780,7 @@ function survivalWeights(){ // chance an average team is still alive in each fut
 }
 function randn(){let u=0,v=0;while(!u)u=Math.random();while(!v)v=Math.random();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
 function simulateChop(teamIdx,w,runs){
-  const lineups=teamIdx.map(i=>bestLineup(L.teams[i].ids||[],w).lineup.map(l=>{const p=l[1].p,x=p.wk.find(k=>k.w===w)||{};return {base:x.a>0?x.pts/x.a:0,a:x.opp?x.a:0,sd:p.pos==='K'?.5:p.pos==='QB'?.35:.55}}));
+  const lineups=teamIdx.map(i=>bestLineup(L.teams[i].ids||[],w).lineup.map(l=>{const p=l[1].p,x=p.wk.find(k=>k.w===w)||{};return {base:x.a>0?x.pts/x.a:0,a:x.opp?x.a:0,sd:x.played?0:p.pos==='K'?.5:p.pos==='QB'?.35:.55}}));
   const chops=new Array(teamIdx.length).fill(0), sums=new Array(teamIdx.length).fill(0);
   for(let r=0;r<runs;r++){let lo=Infinity,li=-1;
     lineups.forEach((lu,j)=>{let s=0;lu.forEach(x=>{if(x.a>0&&Math.random()<x.a)s+=Math.max(0,x.base*(1+x.sd*randn()))});sums[j]+=s;if(s<lo){lo=s;li=j}});

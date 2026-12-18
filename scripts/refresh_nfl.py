@@ -182,7 +182,12 @@ def consensus(cur_week, players):
                     continue
                 st = e.get("stats") or {}
                 if "pts_ppr" in st or "pts_half_ppr" in st:
-                    add(pid, w, stat_line(st, SLP_MAP), "r")
+                    line = stat_line(st, SLP_MAP)
+                    if num(st.get("fgm")) > 0:  # the distance buckets don't add up to total makes; fill short kicks and misses from the totals
+                        i3, i4, i5, ix = (FIELDS.index(k) for k in ("fg03", "fg4", "fg5", "fgx"))
+                        line[i3] = round(max(0.0, num(st.get("fgm")) - line[i4] - line[i5]), 2)
+                        line[ix] = round(max(0.0, num(st.get("fga")) - num(st.get("fgm"))), 2)
+                    add(pid, w, line, "r")
                 if w == cur_week:
                     s = INJ_WORDS.get(str(pl.get("injury_status") or "").upper())
                     inj[pid] = (s, pl.get("injury_body_part") or "") if s else ()
@@ -211,6 +216,8 @@ def consensus(cur_week, players):
             s = INJ_WORDS.get(str(pl.get("injuryStatus") or "").upper())
             if s and not inj.get(pid):
                 inj[pid] = (s, "")
+            elif str(pl.get("injuryStatus") or "").upper() == "ACTIVE" and pid not in inj:
+                inj[pid] = ()  # ESPN lists him as healthy: an older report no longer applies
         if n:
             srcs.append("ESPN (weekly projections)")
     except Exception as e:  # noqa: BLE001

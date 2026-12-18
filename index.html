@@ -449,15 +449,17 @@ function startSitNBA(wk,slots,dayLbl){
     const r=optimizeDay(playing,slots), lines=[];
     const slotOf=id=>r.assign.indexOf(id);
     // 1) players with a game but no open slot: the closest call is the weakest starter he could replace
-    r.benched.map(id=>P[id]).sort((a,b)=>val(b)-val(a)).forEach(b=>{
-      const rivals=r.assign.map((id,k)=>({id,k})).filter(o=>o.id>=0&&elig(b,slots[o.k])).map(o=>P[o.id]).sort((a,c)=>val(a)-val(c));
-      const s=rivals[0]; const d=s?val(s)-val(b):null;
-      lines.push(s?`<div class="it"><b>Start ${esc(s.n)}</b> over ${esc(b.n)} <span class="chip" style="cursor:default;padding:1px 7px">${d>=1?'Clear':d>=.35?'Lean':'Close call'}</span><div class="why">Per-game value in your categories: ${esc(s.n)} ${f2(val(s))}, ${esc(b.n)} ${f2(val(b))}.${d<.35?` Nearly even: go with the one who helps the categories you're chasing this matchup.`:''}${gtd(s)?` ${esc(s.n)} is a game-time decision: if he's ruled out, ${esc(b.n)} takes his slot.`:''}</div></div>`
-        :`<div class="it">${esc(b.n)} has a game but no slot he can fill.</div>`);});
-    // 2) game-time decisions in the lineup: who to swap in
-    r.assign.forEach((id,k)=>{ if(id<0) return; const s=P[id]; if(!gtd(s)||r.benched.length&&r.benched.some(b=>elig(P[b],slots[k]))) return;
-      const fa=faFor(i,p=>elig(p,slots[k]));
-      lines.push(`<div class="it"><b>${esc(s.n)}</b> (${esc(slots[k])}) is a game-time decision <div class="why">No one on your bench plays ${esc(slots[k])} that day.${fa?` If he sits and you have a move to spare, ${esc(fa.n)} (${esc(fa.posStr)}, ${fa.t}) is the best free agent with a game.`:''} Check ~30 minutes before tip-off.</div></div>`);});
+    const calls=r.benched.map(id=>P[id]).map(b=>{
+      const s=r.assign.map((id,k)=>({id,k})).filter(o=>o.id>=0&&elig(b,slots[o.k])).map(o=>P[o.id]).sort((a,c)=>val(a)-val(c))[0];
+      return {b,s,d:s?val(s)-val(b):null};}).sort((a,c)=>(a.d==null?99:a.d)-(c.d==null?99:c.d));
+    calls.slice(0,3).forEach(({b,s,d})=>lines.push(s?`<div class="it"><b>Start ${esc(s.n)}</b> over ${esc(b.n)} <span class="chip" style="cursor:default;padding:1px 7px">${d>=1?'Clear':d>=.35?'Lean':'Close call'}</span><div class="why">Per-game value in your categories: ${esc(s.n)} ${f2(val(s))}, ${esc(b.n)} ${f2(val(b))}.${d<.35?' Nearly even: go with the one who helps the categories you\'re chasing this matchup.':''}</div></div>`
+        :`<div class="it">${esc(b.n)} has a game but no slot he can fill.</div>`));
+    if(calls.length>3) lines.push(`<div class="meta" style="padding:4px 0">${calls.length-3} more on the bench with a game: ${calls.slice(3).map(c=>esc(c.b.n)).join(', ')} (clear sits).</div>`);
+    // 2) game-time decisions in the lineup: who comes in if he sits (re-running the lineup without him)
+    r.assign.forEach((id,k)=>{ if(id<0) return; const s=P[id]; if(!gtd(s)) return;
+      const r2=optimizeDay(playing.filter(x=>x!==id),slots), inn=[...r2.started].filter(x=>!r.started.has(x)).map(x=>P[x]);
+      const fa=inn.length?null:faFor(i);
+      lines.push(`<div class="it"><b>${esc(s.n)}</b> is a game-time decision <div class="why">${inn.length?`If he sits, start <b>${inn.map(x=>esc(x.n)).join(', ')}</b> (the lineup reshuffles around it).`:`No one on your bench can cover if he sits.${fa?` If you have a move to spare, ${esc(fa.n)} (${esc(fa.posStr)}, ${fa.t}) is the best free agent with a game.`:''}`} Check ~30 minutes before tip-off.</div></div>`);});
     // 3) empty slots
     const open=r.assign.map((id,k)=>({id,k})).filter(o=>o.id<0);
     if(open.length){const fa=faFor(i); lines.push(`<div class="it"><b>${open.length} open slot${open.length>1?'s':''}</b> (${open.map(o=>esc(slots[o.k])).join(', ')}) <div class="why">Fewer of your players play than you have slots.${fa?` Best free-agent stream with a game: ${esc(fa.n)} (${esc(fa.posStr)}, ${fa.t}).`:''}</div></div>`);}
