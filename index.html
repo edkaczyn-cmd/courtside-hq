@@ -434,7 +434,36 @@ function renderWeek(){
    <div class="kpi"><div><b>${totalStarts}</b><span>Projected starts ${wk.valid?'left this week':''}</span></div><div><b class="${totalLost?'dn':''}">${totalLost}</b><span>Games lost to a full lineup (🪑)</span></div></div>
    <div class="tw"><table><thead><tr><th class="l">Player</th><th>ROS value</th>${DAYS.map((_,i)=>`<th style="text-align:center" class="${wk.valid&&i===wk.todayIdx?'today':''}">${dayLbl(i)}</th>`).join('')}<th>Games</th></tr></thead><tbody>${rows}</tbody></table></div>
    <p class="sub" style="margin-top:8px">● plays and starts · 🪑 plays but there's no open lineup slot for him that day (best-value players get the slots first) · faded dot = scheduled but injured.</p></div>
+   ${startSitNBA(wk,slots,dayLbl)}
    <div class="card"><h3>Streaming targets</h3><p class="sub">Free agents ranked by rest-of-season value plus games remaining this week.</p><div class="list">${fa.map(({p,gl})=>`<div class="it">${pname(p)} <span class="meta">ROS #${p.r.rospg} · value ${f2(p.v.rospg)}</span> <b>${gl} game${gl===1?'':'s'} left</b></div>`).join('')}</div></div>`;
+}
+
+/* ---------- START / SIT (daily) ---------- */
+function startSitNBA(wk,slots,dayLbl){
+  if(!wk.valid) return '';
+  const mine=myIds(), elig=(p,s)=>s==='UTIL'||(s==='G'?p.pos.some(x=>x==='PG'||x==='SG'):s==='F'?p.pos.some(x=>x==='SF'||x==='PF'):p.pos.includes(s));
+  const val=p=>p.v.rospg==null?-9:p.v.rospg, gtd=p=>p.inj&&p.inj.s==='GTD';
+  const faFor=(i,ok)=>P.filter(p=>p.v.rospg!=null&&isAvailable(p)&&playsOn(p,i,wk)===1&&!gtd(p)&&(!ok||ok(p))).sort((a,b)=>val(b)-val(a))[0];
+  const days=[]; for(let i=Math.max(0,wk.todayIdx);i<7&&days.length<3;i++){
+    const playing=mine.filter(id=>playsOn(P[id],i,wk)===1); if(!playing.length) continue;
+    const r=optimizeDay(playing,slots), lines=[];
+    const slotOf=id=>r.assign.indexOf(id);
+    // 1) players with a game but no open slot: the closest call is the weakest starter he could replace
+    r.benched.map(id=>P[id]).sort((a,b)=>val(b)-val(a)).forEach(b=>{
+      const rivals=r.assign.map((id,k)=>({id,k})).filter(o=>o.id>=0&&elig(b,slots[o.k])).map(o=>P[o.id]).sort((a,c)=>val(a)-val(c));
+      const s=rivals[0]; const d=s?val(s)-val(b):null;
+      lines.push(s?`<div class="it"><b>Start ${esc(s.n)}</b> over ${esc(b.n)} <span class="chip" style="cursor:default;padding:1px 7px">${d>=1?'Clear':d>=.35?'Lean':'Close call'}</span><div class="why">Per-game value in your categories: ${esc(s.n)} ${f2(val(s))}, ${esc(b.n)} ${f2(val(b))}.${d<.35?` Nearly even: go with the one who helps the categories you're chasing this matchup.`:''}${gtd(s)?` ${esc(s.n)} is a game-time decision: if he's ruled out, ${esc(b.n)} takes his slot.`:''}</div></div>`
+        :`<div class="it">${esc(b.n)} has a game but no slot he can fill.</div>`);});
+    // 2) game-time decisions in the lineup: who to swap in
+    r.assign.forEach((id,k)=>{ if(id<0) return; const s=P[id]; if(!gtd(s)||r.benched.length&&r.benched.some(b=>elig(P[b],slots[k]))) return;
+      const fa=faFor(i,p=>elig(p,slots[k]));
+      lines.push(`<div class="it"><b>${esc(s.n)}</b> (${esc(slots[k])}) is a game-time decision <div class="why">No one on your bench plays ${esc(slots[k])} that day.${fa?` If he sits and you have a move to spare, ${esc(fa.n)} (${esc(fa.posStr)}, ${fa.t}) is the best free agent with a game.`:''} Check ~30 minutes before tip-off.</div></div>`);});
+    // 3) empty slots
+    const open=r.assign.map((id,k)=>({id,k})).filter(o=>o.id<0);
+    if(open.length){const fa=faFor(i); lines.push(`<div class="it"><b>${open.length} open slot${open.length>1?'s':''}</b> (${open.map(o=>esc(slots[o.k])).join(', ')}) <div class="why">Fewer of your players play than you have slots.${fa?` Best free-agent stream with a game: ${esc(fa.n)} (${esc(fa.posStr)}, ${fa.t}).`:''}</div></div>`);}
+    days.push(`<h4 style="margin:12px 0 4px">${i===wk.todayIdx?'Today · ':''}${dayLbl(i)} <span class="meta">${r.started.size} of ${slots.length} slots filled</span></h4><div class="list">${lines.join('')||'<div class="meta" style="padding:6px 0">Start everyone who plays: no conflicts.</div>'}</div>`);
+  }
+  return `<div class="card"><h3>Start / sit</h3><p class="sub">The next three days you have games: who to start when more of your players play than you have slots, who backs up a game-time decision, and where an open slot needs a stream. Values are per-game, in your league's categories${L.punts.length?' with your punts':''}; injury statuses refresh nightly.</p>${days.join('')||'<div class="empty">None of your players have games left this week.</div>'}</div>`;
 }
 
 /* ---------- MOCK DRAFT ---------- */

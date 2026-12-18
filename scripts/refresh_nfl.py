@@ -135,6 +135,101 @@ def platform_ids():
     return out
 
 
+SLP_PROJ = "https://api.sleeper.app/projections/nfl/{season}/{week}?season_type=regular&position[]=QB&position[]=RB&position[]=WR&position[]=TE&position[]=K"
+ESPN_API = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{season}/segments/0/leaguedefaults/3?view=kona_player_info"
+# Sleeper/Rotowire stat keys -> our FIELDS (lists are summed)
+SLP_MAP = {"attempts": ["pass_att"], "completions": ["pass_cmp"], "passing_yards": ["pass_yd"], "passing_tds": ["pass_td"],
+           "passing_interceptions": ["pass_int"], "carries": ["rush_att"], "rushing_yards": ["rush_yd"], "rushing_tds": ["rush_td"],
+           "targets": ["rec_tgt"], "receptions": ["rec"], "receiving_yards": ["rec_yd"], "receiving_tds": ["rec_td"],
+           "fl": ["fum_lost"], "two": ["pass_2pt", "rush_2pt", "rec_2pt"], "fg03": ["fgm_0_19", "fgm_20_29", "fgm_30_39"],
+           "fg4": ["fgm_40_49"], "fg5": ["fgm_50p"], "fgx": ["fgmiss_0_19", "fgmiss_20_29", "fgmiss_30_39", "fgmiss_40_49", "fgmiss_50p"],
+           "xpm": ["xpm"], "xpx": ["xpmiss"]}
+# ESPN stat ids -> our FIELDS
+ESPN_MAP = {"attempts": ["0"], "completions": ["1"], "passing_yards": ["3"], "passing_tds": ["4"], "passing_interceptions": ["20"],
+            "carries": ["23"], "rushing_yards": ["24"], "rushing_tds": ["25"], "targets": ["58"], "receptions": ["53"],
+            "receiving_yards": ["42"], "receiving_tds": ["43"], "fl": ["72"], "two": ["19", "26", "44"], "fg03": ["80"],
+            "fg4": ["77"], "fg5": ["74"], "fgx": ["85"], "xpm": ["86"], "xpx": ["88"]}
+INJ_WORDS = {"OUT": "Out", "O": "Out", "DOUBTFUL": "Doubtful", "D": "Doubtful", "QUESTIONABLE": "Questionable", "Q": "Questionable",
+             "IR": "Out", "INJURY_RESERVE": "Out", "PUP": "Out", "SUSPENSION": "Out", "SUS": "Out", "NA": "Out"}
+
+
+def stat_line(stats, mapping):
+    return [round(sum(num(stats.get(k)) for k in mapping[f]), 2) for f in FIELDS]
+
+
+def consensus(cur_week, players):
+    """Weekly projections from two outside sources (the page blends them with its own model), for the current week through week 18.
+    Returns ({gsis id: {week: {"r": [FIELDS...] (Rotowire), "e": [FIELDS...] (ESPN)}}}, {gsis id: (status, body) or () when healthy}, [source names])."""
+    by_sl = {r["sl"]: r["id"] for r in players if r.get("sl")}
+    by_es = {r["es"]: r["id"] for r in players if r.get("es")}
+    by_nt = {(norm_name(r["n"]), r["t"]): r["id"] for r in players}
+    lines, inj, srcs = {}, {}, []   # lines[id][week] = list of stat lines (one per source)
+
+    def add(pid, w, line, src, zero_ok=False):  # ESPN lists a projected 0 for a player it expects to sit; that counts
+        if pid and (zero_ok or any(line)):
+            lines.setdefault(pid, {}).setdefault(w, {})[src] = line
+
+    weeks = list(range(cur_week, 19))
+    ok = 0
+    for w in weeks:  # Rotowire via Sleeper's public projections
+        try:
+            r = requests.get(SLP_PROJ.format(season=SEASON, week=w), headers=HEADERS, timeout=60)
+            r.raise_for_status()
+            for e in r.json():
+                pl = e.get("player") or {}
+                pid = by_sl.get(str(e.get("player_id"))) or by_nt.get((norm_name(f"{pl.get('first_name', '')} {pl.get('last_name', '')}"), e.get("team")))
+                if not pid:
+                    continue
+                st = e.get("stats") or {}
+                if "pts_ppr" in st or "pts_half_ppr" in st:
+                    add(pid, w, stat_line(st, SLP_MAP), "r")
+                if w == cur_week:
+                    s = INJ_WORDS.get(str(pl.get("injury_status") or "").upper())
+                    inj[pid] = (s, pl.get("injury_body_part") or "") if s else ()
+            ok += 1
+        except Exception as e:  # noqa: BLE001
+            log("WARN Sleeper projections week", w, e)
+    if ok:
+        srcs.append("Rotowire via Sleeper (weekly projections, injuries)")
+    try:  # ESPN's public projections
+        flt = {"players": {"filterSlotIds": {"value": [0, 2, 4, 6, 17]}, "filterStatsForSourceIds": {"value": [1]},
+                           "filterStatsForSplitTypeIds": {"value": [1]}, "filterStatsForScoringPeriodIds": {"value": weeks},
+                           "limit": 1500, "sortPercOwned": {"sortPriority": 1, "sortAsc": False}}}
+        r = requests.get(ESPN_API.format(season=SEASON), timeout=120,
+                         headers={**HEADERS, "x-fantasy-filter": json.dumps(flt), "Accept": "application/json"})
+        r.raise_for_status()
+        n = 0
+        for e in r.json().get("players", []):
+            pl = e.get("player") or {}
+            pid = by_es.get(str(pl.get("id")))
+            if not pid:
+                continue
+            for st in pl.get("stats") or []:
+                if st.get("seasonId") == SEASON and st.get("statSourceId") == 1 and st.get("scoringPeriodId") in weeks:
+                    add(pid, int(st["scoringPeriodId"]), stat_line(st.get("stats") or {}, ESPN_MAP), "e", zero_ok=True)
+                    n += 1
+            s = INJ_WORDS.get(str(pl.get("injuryStatus") or "").upper())
+            if s and not inj.get(pid):
+                inj[pid] = (s, "")
+        if n:
+            srcs.append("ESPN (weekly projections)")
+    except Exception as e:  # noqa: BLE001
+        log("WARN ESPN projections:", e)
+    out = {}
+    for pid, wks in lines.items():
+        if not any(any(l) for ls in wks.values() for l in ls.values()):
+            continue
+        out[pid] = {str(w): {k: [round(v, 1) for v in l] for k, l in ls.items()} for w, ls in wks.items()}
+    log("consensus projections for", len(out), "players from", srcs)
+    return out, inj, srcs
+
+
+def norm_name(n):
+    import re
+    n = re.sub(r"[^a-z ]", "", str(n).lower().replace("-", " "))
+    return " ".join(w for w in n.split() if w not in ("jr", "sr", "ii", "iii", "iv", "v"))
+
+
 def main():
     xids = platform_ids()
     wk = stat_cols(csv(f"{REL}/stats_player/stats_player_week_{SEASON}.csv"))
@@ -169,10 +264,15 @@ def main():
         played_weeks = set(games[(games.home_team == t) | (games.away_team == t)].week.astype(int))
         byes = [w for w in range(1, 19) if w not in played_weeks]
         sched[t]["bye"] = byes[0] if byes else None
-    for _, g in unplayed.iterrows():
+    # Every game from the current week on is listed, including ones already played this week (Thursday, Saturday),
+    # so a player whose team has finished its game is shown as played, not on bye.
+    for _, g in games[games.week >= cur_week].iterrows():
         w = str(int(g.week))
         sched[g.home_team]["opp"][w] = g.away_team
         sched[g.away_team]["opp"][w] = "@" + g.home_team
+        if g.home_score == g.home_score:  # not NaN: final
+            for t in (g.home_team, g.away_team):
+                sched[t].setdefault("fin", []).append(int(g.week))
     log("current week", cur_week, "teams", len(teams))
 
     # ---- matchup multipliers (half-PPR points allowed per game, by position)
@@ -245,9 +345,25 @@ def main():
         players.append(rec)
     log("players", len(players))
 
+    # ---- consensus weekly projections + today's injury designations (Rotowire via Sleeper, ESPN)
+    try:
+        proj, fresh_inj, srcs = consensus(cur_week, players)
+        for rec in players:
+            if rec["id"] in proj:
+                rec["pj"] = proj[rec["id"]]
+            fi = fresh_inj.get(rec["id"])
+            if fi is not None:
+                if fi:
+                    rec["inj"] = dict(s=fi[0], wk=cur_week, body=fi[1])
+                elif rec.get("inj") and rec["inj"]["wk"] < cur_week:
+                    rec.pop("inj")  # an older report but no designation this week: he's practicing in full
+    except Exception as e:  # noqa: BLE001
+        log("WARN consensus projections unavailable:", e)
+        srcs = []
+
     data = dict(updated=NOW.isoformat(timespec="seconds"), season=SEASON, curWeek=cur_week,
                 fields=["wk", "opp"] + FIELDS + ["snap"], bfields=["g"] + FIELDS, sched=sched, dvp=dvp,
-                players=players, sources=["nflverse (stats, rosters, injuries, snaps, schedule)", "Google News (headlines)"])
+                players=players, sources=["nflverse (stats, rosters, injuries, snaps, schedule)"] + srcs + ["Google News (headlines)"])
     try:
         data["news"] = headlines()
     except Exception as e:  # noqa: BLE001
