@@ -724,13 +724,14 @@ function wireCmp(w){const s=$('#cmp-s'); if(!s) return; playerSearch(s,p=>{if(!C
 /* ---------- live refresh of this week's Rotowire projections and injury tags (Sleeper's public API) ---------- */
 const LIVE={at:0};
 const SLPK={att:['pass_att'],cmp:['pass_cmp'],pyd:['pass_yd'],ptd:['pass_td'],int:['pass_int'],car:['rush_att'],ryd:['rush_yd'],rtd:['rush_td'],tgt:['rec_tgt'],rec:['rec'],recyd:['rec_yd'],rectd:['rec_td'],fl:['fum_lost'],two:['pass_2pt','rush_2pt','rec_2pt'],fg03:['fgm_0_19','fgm_20_29','fgm_30_39'],fg4:['fgm_40_49'],fg5:['fgm_50p'],fgx:['fgmiss_0_19','fgmiss_20_29','fgmiss_30_39','fgmiss_40_49','fgmiss_50p'],xpm:['xpm'],xpx:['xpmiss']};
+const saneLine=o=>!((o.rec>1&&o.recyd/o.rec>22)||(o.car>2&&o.ryd/o.car>9)||(o.att>5&&o.pyd/o.att>11)); // impossible yards per play = a feed error, keep the nightly line
 const INJW={OUT:'Out',IR:'Out',PUP:'Out',SUS:'Out',DOUBTFUL:'Doubtful',QUESTIONABLE:'Questionable'};
 async function liveProj(){
   const w=DATA.curWeek; try{
     const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);
     const j=await fetch(`https://api.sleeper.app/projections/nfl/${DATA.season}/${w}?season_type=regular&position[]=QB&position[]=RB&position[]=WR&position[]=TE&position[]=K`,{signal:c.signal,cache:'no-store'}).then(r=>{if(!r.ok)throw 0;return r.json()}); clearTimeout(t);
     let n=0; j.forEach(e=>{const p=BYSL[String(e.player_id)]; if(!p) return; const st=e.stats||{}, pl=e.player||{};
-      if('pts_ppr' in st||'pts_half_ppr' in st){ p.pj[w]=p.pj[w]||{}; const o=Object.fromEntries(K.map(k=>[k,SLPK[k].reduce((a,x)=>a+(+st[x]||0),0)])); if(+st.fgm>0){o.fg03=Math.max(0,st.fgm-o.fg4-o.fg5);o.fgx=Math.max(0,(+st.fga||0)-st.fgm);} p.pj[w].r=o; n++; }
+      if('pts_ppr' in st||'pts_half_ppr' in st){ p.pj[w]=p.pj[w]||{}; const o=Object.fromEntries(K.map(k=>[k,SLPK[k].reduce((a,x)=>a+(+st[x]||0),0)])); if(+st.fgm>0){o.fg03=Math.max(0,st.fgm-o.fg4-o.fg5);o.fgx=Math.max(0,(+st.fga||0)-st.fgm);} if(saneLine(o)){p.pj[w].r=o; n++;} }
       const s=INJW[String(pl.injury_status||'').toUpperCase()]; if(s) p.inj={s,wk:w,body:pl.injury_body_part||''}; else if(p.inj&&p.inj.wk<=w&&p.st==='ACT') p.inj=null; });
     if(n>100){LIVE.at=Date.now(); compute(); renderAll();}
   }catch(e){}

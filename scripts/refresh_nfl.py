@@ -153,6 +153,14 @@ INJ_WORDS = {"OUT": "Out", "O": "Out", "DOUBTFUL": "Doubtful", "D": "Doubtful", 
              "IR": "Out", "INJURY_RESERVE": "Out", "PUP": "Out", "SUSPENSION": "Out", "SUS": "Out", "NA": "Out"}
 
 
+def sane(line):
+    """A projection whose yards per catch, carry or pass attempt is impossible is a feed error: drop it."""
+    x = dict(zip(FIELDS, line))
+    return not ((x["receptions"] > 1 and x["receiving_yards"] / x["receptions"] > 22)
+                or (x["carries"] > 2 and x["rushing_yards"] / x["carries"] > 9)
+                or (x["attempts"] > 5 and x["passing_yards"] / x["attempts"] > 11))
+
+
 def stat_line(stats, mapping):
     return [round(sum(num(stats.get(k)) for k in mapping[f]), 2) for f in FIELDS]
 
@@ -166,6 +174,9 @@ def consensus(cur_week, players):
     lines, inj, srcs = {}, {}, []   # lines[id][week] = list of stat lines (one per source)
 
     def add(pid, w, line, src, zero_ok=False):  # ESPN lists a projected 0 for a player it expects to sit; that counts
+        if not sane(line):
+            log("WARN dropped an impossible", src, "projection for", pid, "week", w)
+            return
         if pid and (zero_ok or any(line)):
             lines.setdefault(pid, {}).setdefault(w, {})[src] = line
 
