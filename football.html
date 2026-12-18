@@ -173,6 +173,7 @@ function availability(p,w){
   if(o!=null&&o!==''){ if(+o===0) {} else return w>=+o?(w===+o?.85:.95):0; }
   else if(p.st==='RES') return w<cur+4?0:.35;
   else if(p.st==='INA'||p.st==='SUS') return w<cur+1?0:.6;
+  else if(p.st==='DEV') return w<cur+1?0:.3; // practice squad: needs a call-up first
   let a=w>cur?.95:1;
   if(p.inj&&w===cur){const s=p.inj.s, fresh=p.inj.wk===cur; if(/out/i.test(s)) a=fresh?0:.5; else if(/doubt/i.test(s)) a=fresh?.25:.6; else if(/quest/i.test(s)) a=fresh?.8:.92;}
   if(p.inj&&w===cur+1&&p.inj.wk===cur&&/out/i.test(p.inj.s)) a*=.85;
@@ -252,6 +253,7 @@ function tags(p){
   if(o!=null&&o!==''&&+o!==0) h+=`<span class="tag t-out" title="Your setting">${+o>=99?'OUT-SZN':'BACK WK'+o}</span>`;
   else if(p.st==='RES') h+=`<span class="tag t-out" title="On injured reserve. Set an expected return week in the player card.">IR</span>`;
   else if(p.st==='INA'||p.st==='SUS') h+=`<span class="tag t-gtd">${p.st==='SUS'?'SUSP':'INACT'}</span>`;
+  else if(p.st==='DEV') h+=`<span class="tag t-gtd" title="On an NFL practice squad">PS</span>`;
   else if(p.inj){const s=p.inj.s, c=/out/i.test(s)?'t-out':'t-gtd', ab=/out/i.test(s)?'O':/doubt/i.test(s)?'D':'Q'; h+=`<span class="tag ${c}" title="${esc(s+' ('+(p.inj.body||'')+') · Week '+p.inj.wk+' report')}">${ab}${p.inj.wk<DATA.curWeek?' wk'+p.inj.wk:''}</span>`;}
   const own=OWN[p.id]; if(own!=null) h+= own===L.my?'<span class="tag t-me">MINE</span>':`<span class="tag t-own" title="${esc(L.teams[own].name)}">${esc(L.teams[own].name.length>12?L.teams[own].name.slice(0,11)+'…':L.teams[own].name)}</span>`;
   return h;

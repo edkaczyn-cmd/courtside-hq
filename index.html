@@ -181,7 +181,7 @@ function buildPlayers(){
   (DATA.injuries||[]).forEach(i=>inj[norm(i.n)]=i);
   (DATA.buzz||[]).forEach(b=>{(buzz[norm(b.n)]=buzz[norm(b.n)]||[]).push(b)});
   P=DATA.players.map((r,i)=>{
-    const key=norm(r.n), pr=PRIOR.players[key];
+    const key=norm(r.n), pr=PRIOR.players[key]||r.prev; // r.prev: last-season line for injured players not in the baseline file
     const p={id:i,n:r.n,key,pos:r.pos.split('/'),posStr:r.pos,t:r.t,inj:inj[key]||null,buzz:buzz[key]||[],v:{},z:{},r:{}};
     p.cur = r.gp>0 ? Object.fromEntries(STATK.map(k=>[k,r[k]])) : null;
     if(p.cur){p.cur.g=p.cur.gp;}
@@ -503,7 +503,7 @@ function renderDraft(){
 /* ---------- LEAGUE SETUP ---------- */
 function matchText(text){
   const t=' '+norm(text)+' ', found=new Set();
-  P.forEach(p=>{ if(t.includes(' '+p.key+' ')) found.add(p.id); });
+  Object.entries(BYKEY).forEach(([k,p])=>{ if(t.includes(' '+k+' ')) found.add(p.id); }); // player names plus aliases (Alex Sarr)
   Object.entries(BYABBR).forEach(([ab,p])=>{ if(t.includes(' '+ab+' ')) found.add(p.id); });
   return [...found];
 }

@@ -144,7 +144,7 @@ def main():
     roster = csv(f"{REL}/rosters/roster_{SEASON}.csv")
     if "week" in roster:
         roster = roster.sort_values("week").drop_duplicates("gsis_id", keep="last")
-    roster = roster[roster.position.isin(ALLPOS) & roster.status.isin(["ACT", "RES", "INA", "PUP", "NON", "SUS", "EXE"])]
+    roster = roster[roster.position.isin(ALLPOS) & roster.status.isin(["ACT", "RES", "INA", "PUP", "NON", "SUS", "EXE", "DEV"])]  # DEV = practice squad
     games = csv("https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv")
     games = games[(games.season == SEASON) & (games.game_type == "REG")]
     try:
@@ -217,6 +217,8 @@ def main():
     wk_by = {pid: grp.sort_values("week") for pid, grp in wk.groupby("player_id")}
     for _, r in roster.iterrows():
         pid = r.gsis_id
+        if not isinstance(pid, str):  # a few practice-squad players have no NFL id yet
+            continue
         grp = wk_by.get(pid)
         b = base_pg.get(pid)
         cur_ppg = grp.hp.mean() if grp is not None and len(grp) else 0
@@ -224,7 +226,10 @@ def main():
         if b and b[0] >= 4:
             d = dict(zip(FIELDS, b[1:]))
             base_hp = kick_pts(d) if r.position == "K" else half_ppr(d)
-        if not ((grp is not None and len(grp) and cur_ppg >= 0.5) or (base_hp and base_hp >= 2) or (r.status != 'ACT' and b)):
+        # Every QB/RB/WR/TE on an NFL roster or practice squad is kept, even with no stats yet, so a fantasy
+        # roster can always be loaded in full (deep rookies, injured players, practice-squad stashes).
+        # Kickers still need some production to be listed.
+        if r.position == "K" and not ((grp is not None and len(grp) and cur_ppg >= 0.5) or (base_hp and base_hp >= 2) or (r.status != 'ACT' and b)):
             continue
         rows = []
         if grp is not None:

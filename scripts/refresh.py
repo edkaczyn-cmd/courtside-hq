@@ -289,8 +289,8 @@ def main():
     except Exception as e:  # noqa: BLE001
         log("WARN player stats kept from last run:", e)
 
+    season_end = TODAY.year + (1 if TODAY.month >= 7 else 0)
     try:
-        season_end = TODAY.year + (1 if TODAY.month >= 7 else 0)
         extra = fetch_espn_players(season_end)
         have = {norm(p["n"]) for p in new["players"]}
         # same team + last name + one first name starting with the other catches
@@ -306,6 +306,28 @@ def main():
         log("deeper pool from ESPN: +", len(added), "players")
     except Exception as e:  # noqa: BLE001
         log("WARN ESPN deeper pool skipped:", e)
+
+    # injured players who haven't played this season (so no stats source lists them) still need to be
+    # pickable: add them with an empty current line and, where ESPN has it, last season's per-game line
+    try:
+        have = {norm(p["n"]) for p in new["players"]}
+        missing = [i for i in new["injuries"] if i.get("s") == "OUT" and norm(i["n"]) not in have]
+        if missing:
+            prior = json.load(open("data/nba_prior.json")).get("players", {})
+            try:
+                last = {norm(p["n"]): p for p in fetch_espn_players(season_end - 1)}
+            except Exception as e:  # noqa: BLE001
+                log("WARN last-season ESPN lines unavailable:", e)
+                last = {}
+            for i in missing:
+                k = norm(i["n"])
+                row = dict(n=i["n"], pos=(last.get(k) or {}).get("pos", "SF/PF"), t=i["t"], **{s: 0 for s in STATS})
+                if k not in prior and k in last:
+                    row["prev"] = [last[k][s] for s in STATS]
+                new["players"].append(row)
+            log("injured players added without a current line:", len(missing))
+    except Exception as e:  # noqa: BLE001
+        log("WARN injured-player pass skipped:", e)
 
     played = None
     try:
@@ -337,7 +359,7 @@ def main():
 
     # validation: never publish a broken file
     assert len(new["players"]) >= 150, "too few players"
-    assert len(new["players"]) <= 700, "too many players"
+    assert len(new["players"]) <= 800, "too many players"
     for p in new["players"]:
         assert p["t"] in TEAMS and all(isinstance(p[k], (int, float)) for k in STATS), p
     assert set(new["week"]["days"]) >= set(TEAMS) and set(new["teamGP"]) >= set(TEAMS)
